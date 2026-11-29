@@ -33,6 +33,7 @@ func TestDockerSmokeRunner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	runner.WithSandbox(os.Getenv("SPROUT_CONTAINER_RUNTIME"))
 	for _, tc := range []struct {
 		name   string
 		script string
@@ -143,6 +144,7 @@ func TestDockerBuildsAnAppWithPackages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	runner.WithSandbox(os.Getenv("SPROUT_CONTAINER_RUNTIME"))
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	artifact, err := runner.BuildFiles(ctx, example)
@@ -180,6 +182,7 @@ func TestDockerBuildsAnAppWithPackages(t *testing.T) {
 
 	// Without its packages, the offline install fails, and says so.
 	runner, _ = NewRunner(DefaultImage, time.Minute, noPackages{})
+	runner.WithSandbox(os.Getenv("SPROUT_CONTAINER_RUNTIME"))
 	if _, err := runner.BuildFiles(ctx, example); !errors.Is(err, ErrInstall) {
 		t.Fatalf("missing packages: got %v, want %v", err, ErrInstall)
 	}
@@ -200,6 +203,7 @@ func TestDockerBuildsAWebsite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	runner.WithSandbox(os.Getenv("SPROUT_CONTAINER_RUNTIME"))
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	site, err := runner.BuildWebsite(ctx, os.DirFS("../../dev/vite-example"))

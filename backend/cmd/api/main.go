@@ -27,6 +27,7 @@ import (
 	"github.com/priyanshjhaa/Sprout/backend/internal/pypifetch"
 	"github.com/priyanshjhaa/Sprout/backend/internal/pythonapp"
 	apprt "github.com/priyanshjhaa/Sprout/backend/internal/runtime"
+	"github.com/priyanshjhaa/Sprout/backend/internal/sandbox"
 	"github.com/priyanshjhaa/Sprout/backend/internal/sharing"
 	"github.com/priyanshjhaa/Sprout/backend/internal/team"
 )
@@ -90,11 +91,20 @@ func realMain() int {
 			logger.Error("SPROUT_PACKAGE_CACHE_DIR must be an absolute directory private to this user (0700)")
 			return 1
 		}
+		// Every build and app container runs under one named runtime. Check
+		// the Docker host has it now, so a missing gVisor stops startup
+		// instead of failing each build, and never falls back to runc.
+		if err := sandbox.Require(ctx, builds.ContainerRuntime); err != nil {
+			logger.Error("SPROUT_CONTAINER_RUNTIME is not installed on the Docker host", "runtime", builds.ContainerRuntime)
+			return 1
+		}
+		logger.Info("container runtime", "runtime", builds.ContainerRuntime)
 		builder, err := nodeapp.NewRunner(nodeapp.DefaultImage, 3*time.Minute, packages)
 		if err != nil {
 			logger.Error("node build runner configuration invalid")
 			return 1
 		}
+		builder.WithSandbox(builds.ContainerRuntime)
 		// Both registries share the cache: npm tarballs and Python wheels are
 		// named by different digests and cannot collide.
 		wheels, err := pypifetch.New(builds.PackageCacheDirectory, pypifetch.BuildPlatform())
@@ -107,6 +117,7 @@ func realMain() int {
 			logger.Error("python build runner configuration invalid")
 			return 1
 		}
+		pythonBuilder.WithSandbox(builds.ContainerRuntime)
 		// The worker lock is held and interrupted jobs are recovered, so nothing
 		// in flight can own a stored file: reclaim what a crash left behind.
 		sweepCtx, sweepCancel := context.WithTimeout(ctx, 30*time.Second)
@@ -126,6 +137,7 @@ func realMain() int {
 			logger.Error("runtime driver configuration invalid")
 			return 1
 		}
+		driver.WithSandbox(builds.ContainerRuntime)
 		// Applications do not survive a restart: remove their containers and any
 		// release files that no live deployment owns. Live ones start on demand.
 		cleanCtx, cleanCancel := context.WithTimeout(ctx, 30*time.Second)
