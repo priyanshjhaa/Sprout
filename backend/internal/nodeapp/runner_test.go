@@ -42,7 +42,7 @@ func TestDockerSmokeRunner(t *testing.T) {
 		{name: "success", script: `node -e 'require("fs").mkdirSync("dist");require("fs").copyFileSync("server.mjs","dist/server.mjs")'`, limit: 20 * time.Second},
 		{name: "build failure", script: `node -e 'console.log("secret-marker");process.exit(7)'`, want: ErrBuild, limit: 20 * time.Second},
 		{name: "unsafe output", script: "ln -s /etc dist", want: ErrArtifact, limit: 20 * time.Second},
-		{name: "oversized output", script: `node -e 'require("fs").mkdirSync("dist");require("fs").writeFileSync("dist/large",Buffer.alloc(17*1024*1024))'`, want: ErrArtifactSize, limit: 20 * time.Second},
+		{name: "oversized output", script: `node -e 'require("fs").mkdirSync("dist");require("fs").writeFileSync("dist/large",Buffer.alloc(65*1024*1024))'`, want: ErrArtifactSize, limit: 20 * time.Second},
 		{name: "cancellation", script: "node -e 'setInterval(() => {}, 1000)'", want: context.DeadlineExceeded, limit: 2 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

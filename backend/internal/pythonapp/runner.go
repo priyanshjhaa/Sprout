@@ -213,7 +213,7 @@ func writeInput(ctx context.Context, files fs.FS, packages []pypifetch.Package, 
 // and failures Python's own codes.
 func (r *Runner) execute(ctx context.Context, input io.Reader) ([]byte, error) {
 	box := buildbox.Box{Image: r.image, Purpose: "local-python-build", Env: []string{"PIP_NO_INDEX=1", "PYTHONDONTWRITEBYTECODE=1"}}
-	output, err := box.Run(ctx, input, buildScript, int(source.MaxArchiveBytes))
+	output, err := box.Run(ctx, input, buildScript, int(source.MaxArtifactBytes))
 	var cleanup error
 	if errors.Is(err, buildbox.ErrCleanup) {
 		cleanup = ErrCleanup

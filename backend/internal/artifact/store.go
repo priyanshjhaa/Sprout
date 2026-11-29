@@ -16,7 +16,10 @@ import (
 	"strings"
 )
 
-const MaxBytes = 16 << 20
+// MaxBytes is the largest blob the store keeps. It must hold both an
+// uploaded source archive and a built release (source.MaxArtifactBytes); a
+// test in buildjob checks the two agree.
+const MaxBytes = 64 << 20
 
 var (
 	ErrInvalid = errors.New("artifact_invalid")

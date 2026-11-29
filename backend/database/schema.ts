@@ -224,7 +224,7 @@ export const deployments = pgTable(
         or (not ${table.simulated} and ${table.status} in ('succeeded', 'live')
           and ${table.artifactId} is not null and ${table.artifactId} ~ '^[0-9a-f]{32}$'
           and ${table.artifactSha256} is not null and ${table.artifactSha256} ~ '^[0-9a-f]{64}$'
-          and ${table.artifactBytes} is not null and ${table.artifactBytes} between 1 and 16777216)`,
+          and ${table.artifactBytes} is not null and ${table.artifactBytes} between 1 and 67108864)`,
     ),
   ],
 );
