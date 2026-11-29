@@ -83,7 +83,7 @@ The fetch runs on the API host, but nothing in a package is ever **run** there: 
 
 One surprise from testing: **Docker mounts temporary filesystems `noexec` by default**, so `vite` failed with "Permission denied". The workspace is now mounted `exec`. That grants nothing new, because the build can already run any code through `node`.
 
-**Trade-off.** A release with packages is bigger (Express is about 4 MiB) and must stay under 16 MiB, the size the database allows for an artifact.
+**Trade-off.** A release with packages is bigger (Express is about 4 MiB) and must stay under 64 MiB, the release limit (the upload itself stays at 16 MiB).
 
 ## Story 4: A Node project that is really a website
 
@@ -137,7 +137,7 @@ By hand, against the API running from this branch:
 
 - **Packages:** packages that need install scripts (native modules) don't work, and only the public npm registry is supported (no private packages or `.npmrc`).
 - **Tools and layout:** no Yarn or pnpm, no workspaces (monorepos), and a website's output folder must be `dist/`.
-- **Limits:** the package cache is never swept, and releases are capped at 16 MiB.
+- **Limits:** the package cache is never swept, and releases are capped at 64 MiB.
 - **Framework servers:** frameworks with their own server (Next.js) need `.next/` in the release and are not supported yet.
 
 ## Explain-back checkpoint

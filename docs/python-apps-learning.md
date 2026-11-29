@@ -152,6 +152,29 @@ One surprise from testing: the release failed to start, with **"gunicorn: Permis
 
 **Trade-off.** None worth keeping the bug for. The lesson is to search for `==` whenever a struct gains a field.
 
+## Story 7: Two size limits, not one
+
+**Problem.** Django didn't fit. Every size check used one number, 16 MiB, for both the upload and the built release, and Django installed is about 28 MiB.
+
+**History.** Early on, a release was just the uploaded files, maybe bundled, so one number was enough. Once Sprout installed packages, it wasn't: your code is small and the packages are big. Hosting platforms usually limit the finished build on its own terms: Heroku's limit applies to the compiled "slug" (500 MB), not to what you push.
+
+**Decision.** There are now two limits:
+
+- **Upload: 16 MiB**, unchanged (`source.MaxArchiveBytes`). It holds only your own code, and it's what a stranger can send to the API.
+- **Release: 64 MiB** (`source.MaxArtifactBytes`). Sprout itself made this file from verified packages, so it can safely be bigger. A single file in it can be up to 32 MiB, and it can hold up to 20,000 entries.
+
+Three layers enforce the release number:
+
+- the build's output pipe (`buildbox` gets `MaxArtifactBytes`)
+- the artifact store (`artifact.MaxBytes`)
+- the database check on `artifact_bytes` (migration 0009)
+
+They live in different languages and packages, so `TestSizeLimitsAgree` in `internal/buildjob/limits_test.go` fails if any one of them drifts. A check in only one layer would leave the others silently rejecting what it allows.
+
+**Measure, don't guess.** The earlier "43 MB" for Django was `du`, which counts disk blocks. The tar is the real number: 28.5 MiB, 3,793 files, 6,269 entries.
+
+**Trade-off.** Today a build holds the release in memory several times over: the raw output, the checked copy and the stored copy. At 64 MiB that is a few hundred MiB per build. That's fine with one build slot on a laptop, but streaming the release instead of buffering it becomes worth doing before many builds run at once. Data science stacks (numpy, pandas, torch) are still too big, by design.
+
 ## Request trace: `sprout deploy dev/python-flask-example`
 
 1. **Packing:** the CLI packs the folder, leaving out `__pycache__`, `venv`, `.venv` and secrets. It recognises a Python app by its `requirements.txt` and runs the server's own `pythonapp.Validate` locally, then uploads.
@@ -197,10 +220,11 @@ By hand, against the API running from this branch:
 - **Waking:** after an API restart, Flask woke in 2.6 s, FastAPI in 2.0 s and the Node Express app in 1.1 s.
 - **Unhashed requirements:** a `requirements.txt` without hashes was refused before upload, and its `venv` was left out.
 - **A source-only package** (`docopt`) failed with `python_package_no_wheel`.
+- **Django** (5 packages, 28.5 MiB release) went live in 17 s after the limit was raised to 64 MiB, and answered after an API restart.
 
 ## Known gaps
 
-- **The size limit:** releases are capped at 16 MiB. Flask (about 4 MiB) and FastAPI fit; **Django does not** (about 43 MB and 3,800 files installed). Larger releases need the artifact store's limit raised, which belongs to artifact retention work.
+- **The size limit:** releases are capped at 64 MiB and uploads at 16 MiB. Flask (about 4 MiB), FastAPI and Django (about 28 MiB) fit; numpy and pandas stacks generally don't.
 - **Packages:**
   - Packages without wheels for Linux and Python 3.13 don't install.
   - Only PyPI: no private indexes.
@@ -218,3 +242,4 @@ By hand, against the API running from this branch:
 5. Why are packages installed with `--target site-packages` instead of into a virtual environment?
 6. Why did gunicorn fail with "Permission denied", and why didn't Node apps have the same problem?
 7. Adding `Runtime` to `Release` stopped every app from waking. Which comparison broke, and why is comparing IDs the right fix?
+8. Why are the upload and the release limited separately, and which three places must agree on the release limit?

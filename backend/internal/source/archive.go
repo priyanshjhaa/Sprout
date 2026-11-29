@@ -18,6 +18,12 @@ const (
 	MaxSourceBytes  int64 = 8 << 20
 	MaxFileBytes    int64 = 2 << 20
 	MaxEntries            = 256
+
+	// MaxArtifactBytes bounds a built release: the person's files plus the
+	// packages installed for them. Uploads stay at MaxArchiveBytes because
+	// they hold only the person's own code; installed packages are what make
+	// a release bigger. Django with gunicorn is about 28 MiB as a tar.
+	MaxArtifactBytes int64 = 64 << 20
 )
 
 // Limits bound one extraction. Uploaded sources use SourceLimits; build
@@ -38,7 +44,7 @@ type Limits struct {
 
 var (
 	SourceLimits   = Limits{ArchiveBytes: MaxArchiveBytes, ContentBytes: MaxSourceBytes, FileBytes: MaxFileBytes, Entries: MaxEntries, Depth: 16}
-	ArtifactLimits = Limits{ArchiveBytes: 16 << 20, ContentBytes: 15 << 20, FileBytes: 8 << 20, Entries: 12000, Depth: 32, Packages: true}
+	ArtifactLimits = Limits{ArchiveBytes: MaxArtifactBytes, ContentBytes: 60 << 20, FileBytes: 32 << 20, Entries: 20000, Depth: 32, Packages: true}
 )
 
 var (

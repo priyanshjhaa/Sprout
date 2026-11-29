@@ -267,7 +267,7 @@ func (r *Runner) box() buildbox.Box {
 // execute runs script in the sealed container and gives its exit codes and
 // failures Node's own codes.
 func (r *Runner) execute(ctx context.Context, input io.Reader, script string) ([]byte, error) {
-	output, err := r.box().Run(ctx, input, script, int(source.MaxArchiveBytes))
+	output, err := r.box().Run(ctx, input, script, int(source.MaxArtifactBytes))
 	var cleanup error
 	if errors.Is(err, buildbox.ErrCleanup) {
 		cleanup = ErrCleanup
