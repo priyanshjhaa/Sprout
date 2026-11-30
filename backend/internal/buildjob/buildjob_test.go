@@ -385,10 +385,12 @@ func TestDockerBuildJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	builder.WithSandbox(os.Getenv("SPROUT_CONTAINER_RUNTIME"))
 	docker, err := rt.NewDocker(nodeapp.DefaultImage, pythonapp.DefaultImage)
 	if err != nil {
 		t.Fatal(err)
 	}
+	docker.WithSandbox(os.Getenv("SPROUT_CONTAINER_RUNTIME"))
 	sources, artifacts := openStore(t), openStore(t)
 	runner := NewRunner(sources, artifacts, builder, nil, docker, DefaultHealthCheck, deployment.Staged(deployment.Simulate), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	ctx := context.Background()
@@ -567,10 +569,12 @@ func TestDockerBuildJobWithPackages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	builder.WithSandbox(os.Getenv("SPROUT_CONTAINER_RUNTIME"))
 	docker, err := rt.NewDocker(nodeapp.DefaultImage, pythonapp.DefaultImage)
 	if err != nil {
 		t.Fatal(err)
 	}
+	docker.WithSandbox(os.Getenv("SPROUT_CONTAINER_RUNTIME"))
 	files := map[string]string{}
 	for _, name := range []string{"package.json", "package-lock.json", "build.mjs", "server.mjs"} {
 		data, err := os.ReadFile(filepath.Join("../../dev/node-express-example", name))
@@ -703,10 +707,12 @@ func TestDockerBuildJobForPython(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	builder.WithSandbox(os.Getenv("SPROUT_CONTAINER_RUNTIME"))
 	docker, err := rt.NewDocker(nodeapp.DefaultImage, pythonapp.DefaultImage)
 	if err != nil {
 		t.Fatal(err)
 	}
+	docker.WithSandbox(os.Getenv("SPROUT_CONTAINER_RUNTIME"))
 	files := map[string]string{}
 	for _, name := range []string{"Procfile", "requirements.txt", "app.py"} {
 		data, err := os.ReadFile(filepath.Join("../../dev/python-flask-example", name))

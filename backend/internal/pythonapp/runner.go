@@ -76,6 +76,14 @@ type Runner struct {
 	image    string
 	timeout  time.Duration
 	packages Packages
+	sandbox  string
+}
+
+// WithSandbox runs every build container under the named container runtime
+// (see package sandbox) and returns r.
+func (r *Runner) WithSandbox(runtime string) *Runner {
+	r.sandbox = runtime
+	return r
 }
 
 // NewRunner builds Python apps in the pinned image. Without packages (nil) it
@@ -212,7 +220,7 @@ func writeInput(ctx context.Context, files fs.FS, packages []pypifetch.Package, 
 // execute runs the build in the sealed container and gives its exit codes
 // and failures Python's own codes.
 func (r *Runner) execute(ctx context.Context, input io.Reader) ([]byte, error) {
-	box := buildbox.Box{Image: r.image, Purpose: "local-python-build", Env: []string{"PIP_NO_INDEX=1", "PYTHONDONTWRITEBYTECODE=1"}}
+	box := buildbox.Box{Image: r.image, Purpose: "local-python-build", Env: []string{"PIP_NO_INDEX=1", "PYTHONDONTWRITEBYTECODE=1"}, Sandbox: r.sandbox}
 	output, err := box.Run(ctx, input, buildScript, int(source.MaxArtifactBytes))
 	var cleanup error
 	if errors.Is(err, buildbox.ErrCleanup) {

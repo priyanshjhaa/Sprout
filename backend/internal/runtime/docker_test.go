@@ -70,6 +70,27 @@ func assertLockedDown(t *testing.T, args []string) {
 	}
 }
 
+// TestEveryContainerNamesTheSandbox checks that a driver told to use gVisor
+// asks for it on both of its containers, right after "run" where Docker
+// reads options, and that a driver told nothing leaves Docker's default.
+func TestEveryContainerNamesTheSandbox(t *testing.T) {
+	d, _ := NewDocker(testImage, testPythonImage)
+	if slices.Contains(d.runArgs(testRelease), "--runtime") || slices.Contains(d.prepareArgs(testRelease), "--runtime") {
+		t.Fatal("an unconfigured driver chose a runtime")
+	}
+	d.WithSandbox("runsc")
+	python := testRelease
+	python.Runtime = RuntimePython
+	for name, args := range map[string][]string{
+		"prepare": d.prepareArgs(testRelease), "node app": d.runArgs(testRelease),
+		"python prepare": d.prepareArgs(python), "python app": d.runArgs(python),
+	} {
+		if len(args) < 3 || args[0] != "run" || args[1] != "--runtime" || args[2] != "runsc" {
+			t.Errorf("%s: %v", name, args[:min(3, len(args))])
+		}
+	}
+}
+
 func TestPrepareArgsHaveNoNetworkOrCapabilities(t *testing.T) {
 	d, _ := NewDocker(testImage, testPythonImage)
 	joined := " " + strings.Join(d.prepareArgs(testRelease), " ") + " "
@@ -202,6 +223,7 @@ func TestProxyWakesARealContainer(t *testing.T) {
 		t.Skip("set SPROUT_DOCKER_TEST=1 to run the local Docker runtime test")
 	}
 	driver, _ := NewDocker(testImage, testPythonImage)
+	driver.WithSandbox(os.Getenv("SPROUT_CONTAINER_RUNTIME"))
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	defer driver.Destroy(context.Background(), testRelease)
@@ -263,6 +285,7 @@ func TestReconcileSleepsAndArchivesARealApp(t *testing.T) {
 		t.Skip("set SPROUT_DOCKER_TEST=1 to run the local Docker runtime test")
 	}
 	driver, _ := NewDocker(testImage, testPythonImage)
+	driver.WithSandbox(os.Getenv("SPROUT_CONTAINER_RUNTIME"))
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	defer driver.Destroy(context.Background(), testRelease)

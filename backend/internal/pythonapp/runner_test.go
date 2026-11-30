@@ -80,6 +80,7 @@ func TestDockerBuildsTheFlaskExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	runner.WithSandbox(os.Getenv("SPROUT_CONTAINER_RUNTIME"))
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	artifact, err := runner.BuildFiles(ctx, os.DirFS("../../dev/python-flask-example"))
@@ -117,6 +118,7 @@ func TestDockerBuildFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	runner.WithSandbox(os.Getenv("SPROUT_CONTAINER_RUNTIME"))
 	for name, tc := range map[string]struct {
 		files fstest.MapFS
 		want  error

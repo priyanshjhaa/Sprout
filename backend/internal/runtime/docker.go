@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/priyanshjhaa/Sprout/backend/internal/sandbox"
 )
 
 const (
@@ -28,7 +30,14 @@ var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-
 // Docker CLI, the same trusted boundary the build runner uses. It is local
 // developer infrastructure: the daemon must be one the operator trusts.
 // Each runtime runs in the pinned image its release was built with.
-type Docker struct{ node, python string }
+type Docker struct{ node, python, sandbox string }
+
+// WithSandbox runs every release container (the unpacking helper and the
+// application) under the named container runtime and returns d.
+func (d *Docker) WithSandbox(runtime string) *Docker {
+	d.sandbox = runtime
+	return d
+}
 
 func NewDocker(node, python string) (*Docker, error) {
 	if !strings.HasPrefix(node, "node@sha256:") || !strings.HasPrefix(python, "python@sha256:") {
@@ -151,14 +160,15 @@ func (d *Docker) prepareArgs(r Release) []string {
 	if r.Runtime == RuntimePython {
 		command = preparePython
 	}
-	return []string{"run", "--rm", "--interactive", "--pull=never", "--log-driver=none",
-		"--name", "sprout-prepare-" + r.DeploymentID, "--label", labelPurpose + "=release-prepare",
+	args := append([]string{"run"}, sandbox.Args(d.sandbox)...)
+	return append(args, "--rm", "--interactive", "--pull=never", "--log-driver=none",
+		"--name", "sprout-prepare-"+r.DeploymentID, "--label", labelPurpose+"=release-prepare",
 		"--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-		"--cpus", "1", "--memory", "256m", "--memory-swap", "256m", "--pids-limit", "32",
+		"--cpus", "1", "--memory", "256m", "--memory-swap", "256m", "--pids-limit", sandbox.Pids(d.sandbox, 32),
 		"--tmpfs", "/tmp:rw,nosuid,nodev,size=67108864,mode=0700",
 		"--env", "HOME=/tmp", "--env", "npm_config_cache=/tmp/npm-cache", "--env", "npm_config_update_notifier=false",
-		"--mount", "type=volume,src=" + volumeName(r) + ",dst=/app",
-		image, "sh", "-c", command}
+		"--mount", "type=volume,src="+volumeName(r)+",dst=/app",
+		image, "sh", "-c", command)
 }
 
 const prepareCommand = `set -e
@@ -191,16 +201,17 @@ const startPython = `exec sh -c "$(sed -n 's/^[[:space:]]*web[[:space:]]*:[[:spa
 // other. Nothing here is chosen by the application.
 func (d *Docker) runArgs(r Release) []string {
 	image, _ := d.image(r)
-	args := []string{"run", "--detach", "--init", "--pull=never", "--restart", "no", "--log-driver=none",
+	args := append([]string{"run"}, sandbox.Args(d.sandbox)...)
+	args = append(args, "--detach", "--init", "--pull=never", "--restart", "no", "--log-driver=none",
 		"--name", containerName(r),
-		"--label", labelPurpose + "=" + purposeApp, "--label", labelApp + "=" + r.ApplicationID, "--label", labelRelease + "=" + r.DeploymentID,
+		"--label", labelPurpose+"="+purposeApp, "--label", labelApp+"="+r.ApplicationID, "--label", labelRelease+"="+r.DeploymentID,
 		"--user", nonRoot, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-		"--cpus", "0.5", "--memory", "256m", "--memory-swap", "256m", "--pids-limit", "64",
+		"--cpus", "0.5", "--memory", "256m", "--memory-swap", "256m", "--pids-limit", sandbox.Pids(d.sandbox, 64),
 		"--tmpfs", "/tmp:rw,nosuid,nodev,size=67108864,uid=65532,gid=65532,mode=0700",
-		"--mount", "type=volume,src=" + volumeName(r) + ",dst=/app,readonly",
-		"--workdir", "/app", "--network", networkName, "--publish", "127.0.0.1::" + appPort,
-		"--env", "PORT=" + appPort, "--env", "HOME=/tmp",
-	}
+		"--mount", "type=volume,src="+volumeName(r)+",dst=/app,readonly",
+		"--workdir", "/app", "--network", networkName, "--publish", "127.0.0.1::"+appPort,
+		"--env", "PORT="+appPort, "--env", "HOME=/tmp",
+	)
 	if r.Runtime == RuntimePython {
 		// Packages live in the release's site-packages/, and their commands
 		// (gunicorn, uvicorn) in its bin/. The release is read-only, so Python

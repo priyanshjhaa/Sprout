@@ -41,7 +41,12 @@ Sprout, not the application, always chooses the build image and the runtime sett
 Sprout is the **control plane**: API, permissions, lifecycle, routing. Applications run behind a `runtime.Driver` boundary (deploy, start, stop, status, destroy), so the hosting choice can change without changing the product.
 
 - **First driver: local Docker**, for development and learning on one machine.
-- **Cloud driver: decided by a hands-on trial** once the local runtime works. The same example app is deployed to Fly Machines and to Google Cloud Run and compared on cost, cold start, setup effort and isolation. The default, if no strong preference emerges, is Fly.
+- **First production host: a rented VPS that runs apps under gVisor** (chosen over a Fly vs Cloud Run trial, 2026-11-30). It reuses the Docker driver, costs a fixed amount for many sleeping apps, and teaches the most. The shape:
+  - **Two boxes.** One holds the API, Postgres and secrets. The other, the *runner*, builds and runs untrusted code. A break-in on the runner reaches apps, not users' data.
+  - **gVisor on every container** (`SPROUT_CONTAINER_RUNTIME=runsc`), so apps never share the host kernel directly. Done and measured: see `docs/gvisor-learning.md`.
+  - **The runner phones home.** A small `sprout-runner` asks the API for work over HTTPS with a narrow token. Nothing on the runner listens for commands, and Docker's API is never exposed.
+  - **Network house rules on the runner:** no email ports, no private or metadata addresses, per-app CPU, memory and process caps, rate limits, and a takedown switch.
+  - **Fly Machines stay the fallback** if abuse handling or server upkeep outgrow one person. The runtime driver boundary makes that a driver swap.
 
 | | Own servers | Fly Machines | Cloud Run |
 |---|---|---|---|
@@ -60,7 +65,7 @@ Sprout is the **control plane**: API, permissions, lifecycle, routing. Applicati
 4. CLI `sprout deploy`, then the MCP `deploy` tool (folder and public GitHub modes). *Done. CLI: login with a personal access token, then pack, check against the server's own rules, upload, poll and print the URL (see `docs/cli-learning.md`). MCP: `sprout mcp` offers one `deploy` tool for a folder inside the agent's project or a public GitHub repository at a commit; the commit is downloaded on the client, so the server still receives only a source archive (see `docs/mcp-learning.md`).*
 5. `npm` installs. *Done, without a proxy: Sprout fetches and verifies the locked packages, and the build installs them with no network. A project without a `start` script builds a website. See `docs/npm-installs-learning.md`.*
 6. Python apps. *Done, without buildpacks: the same sealed build as npm, with hashed wheels from PyPI. See `docs/python-apps-learning.md`.*
-7. Hosting trial, then the cloud driver.
+7. Production on a VPS: gVisor for every container (*done: see `docs/gvisor-learning.md`*), then network house rules, the phone-home runner, and the two-box deployment.
 8. Later: private apps, private GitHub repositories, Postgres, encrypted secrets, artifact retention, permanent delete.
 
 ## Before anything leaves localhost

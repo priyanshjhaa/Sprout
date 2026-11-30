@@ -208,6 +208,14 @@ func TestLocalBuilds(t *testing.T) {
 	if on.LocalBuilds.PackageCacheDirectory != "/private/tmp/packages" {
 		t.Fatalf("default package cache %q, want packages beside the artifacts", on.LocalBuilds.PackageCacheDirectory)
 	}
+	if on.LocalBuilds.ContainerRuntime != "runc" {
+		t.Fatalf("default container runtime %q, want runc", on.LocalBuilds.ContainerRuntime)
+	}
+	gvisor := with(enabled)
+	gvisor["SPROUT_CONTAINER_RUNTIME"] = "runsc"
+	if sandboxed, err := Load(lookup(gvisor)); err != nil || sandboxed.LocalBuilds.ContainerRuntime != "runsc" {
+		t.Fatalf("gVisor: %+v %v", sandboxed.LocalBuilds, err)
+	}
 	custom, err := Load(lookup(with(map[string]string{"SPROUT_ENABLE_LOCAL_BUILDS": "1", "SPROUT_SOURCE_DIR": "/private/tmp/sprout-sources", "SPROUT_ARTIFACT_DIR": "/private/tmp/sprout-artifacts", "SPROUT_PACKAGE_CACHE_DIR": "/private/tmp/npm"})))
 	if err != nil || custom.LocalBuilds.PackageCacheDirectory != "/private/tmp/npm" {
 		t.Fatalf("custom package cache: %+v %v", custom.LocalBuilds, err)
@@ -220,6 +228,7 @@ func TestLocalBuilds(t *testing.T) {
 		"same directory":         {"SPROUT_ARTIFACT_DIR": "/private/tmp/sprout-sources"},
 		"relative package cache": {"SPROUT_PACKAGE_CACHE_DIR": "npm"},
 		"package cache shared":   {"SPROUT_PACKAGE_CACHE_DIR": "/private/tmp/sprout-artifacts"},
+		"unknown runtime":        {"SPROUT_CONTAINER_RUNTIME": "kata"},
 	} {
 		values := with(enabled)
 		for key, value := range extra {

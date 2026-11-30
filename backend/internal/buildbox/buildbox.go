@@ -18,6 +18,8 @@ import (
 	"os/exec"
 	"path"
 	"time"
+
+	"github.com/priyanshjhaa/Sprout/backend/internal/sandbox"
 )
 
 var (
@@ -43,6 +45,7 @@ type Box struct {
 	Image   string
 	Purpose string   // the io.sprout.purpose label, such as local-node-build
 	Env     []string // extra NAME=value settings for the script
+	Sandbox string   // the container runtime, such as runsc; empty leaves it to Docker
 }
 
 // Run executes script with input on stdin and returns at most limit bytes of
@@ -99,17 +102,18 @@ func (b Box) Run(ctx context.Context, input io.Reader, script string, limit int)
 // grants nothing new, since the build can already run any code through its
 // language's interpreter.
 func (b Box) args(name, script string) []string {
-	args := []string{
-		"run", "--name", name, "--pull=never", "--interactive", "--log-driver=none",
-		"--label", "io.sprout.purpose=" + b.Purpose, "--label", "io.sprout.owned=" + name,
+	args := append([]string{"run"}, sandbox.Args(b.Sandbox)...)
+	args = append(args,
+		"--name", name, "--pull=never", "--interactive", "--log-driver=none",
+		"--label", "io.sprout.purpose="+b.Purpose, "--label", "io.sprout.owned="+name,
 		"--network", "none", "--user", "65532:65532", "--read-only", "--cap-drop", "ALL",
-		"--security-opt", "no-new-privileges", "--cpus", "1", "--memory", "2g", "--memory-swap", "2g", "--pids-limit", "256",
+		"--security-opt", "no-new-privileges", "--cpus", "1", "--memory", "2g", "--memory-swap", "2g", "--pids-limit", sandbox.Pids(b.Sandbox, 256),
 		"--tmpfs", "/workspace:rw,exec,nosuid,nodev,size=1073741824,uid=65532,gid=65532,mode=0700",
 		"--tmpfs", "/tmp:rw,nosuid,nodev,size=536870912,uid=65532,gid=65532,mode=0700",
 		"--workdir", "/workspace", "--env", "HOME=/tmp",
 		"--env", "HTTP_PROXY=", "--env", "HTTPS_PROXY=", "--env", "ALL_PROXY=", "--env", "NO_PROXY=",
 		"--env", "http_proxy=", "--env", "https_proxy=", "--env", "all_proxy=", "--env", "no_proxy=",
-	}
+	)
 	for _, setting := range b.Env {
 		args = append(args, "--env", setting)
 	}

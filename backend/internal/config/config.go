@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/priyanshjhaa/Sprout/backend/internal/sandbox"
 )
 
 const (
@@ -46,12 +48,14 @@ type Apps struct {
 // a loopback address, and two existing private directories for source uploads
 // and build artifacts. Packages are cached in SPROUT_PACKAGE_CACHE_DIR, by
 // default packages beside the artifacts: verified npm tarballs and Python
-// wheels, each named by its digest.
+// wheels, each named by its digest. SPROUT_CONTAINER_RUNTIME picks the
+// container runtime for builds and apps: runc (the default) or runsc, gVisor.
 type LocalBuilds struct {
 	Enabled               bool
 	SourceDirectory       string
 	ArtifactDirectory     string
 	PackageCacheDirectory string
+	ContainerRuntime      string
 }
 
 type LookupEnv func(key string) (string, bool)
@@ -143,6 +147,11 @@ func loadLocalBuilds(lookupEnv LookupEnv, address string) (LocalBuilds, error) {
 	}
 	if builds.PackageCacheDirectory == builds.SourceDirectory || builds.PackageCacheDirectory == builds.ArtifactDirectory {
 		return LocalBuilds{}, fmt.Errorf("SPROUT_PACKAGE_CACHE_DIR must be a directory of its own")
+	}
+	runtime, _ := lookupEnv("SPROUT_CONTAINER_RUNTIME")
+	var err error
+	if builds.ContainerRuntime, err = sandbox.Parse(strings.TrimSpace(runtime)); err != nil {
+		return LocalBuilds{}, fmt.Errorf("SPROUT_CONTAINER_RUNTIME must be runc or runsc")
 	}
 	return builds, nil
 }

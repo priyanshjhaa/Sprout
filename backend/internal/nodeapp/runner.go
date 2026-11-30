@@ -77,6 +77,14 @@ type Runner struct {
 	image    string
 	timeout  time.Duration
 	packages Packages
+	sandbox  string
+}
+
+// WithSandbox runs every build container under the named container runtime
+// (see package sandbox) and returns r.
+func (r *Runner) WithSandbox(runtime string) *Runner {
+	r.sandbox = runtime
+	return r
 }
 
 // NewRunner builds Node apps in the pinned image. Without packages (nil) it
@@ -261,7 +269,7 @@ func writeInput(ctx context.Context, files fs.FS, packages []npmfetch.Package) (
 
 // box is the sealed build container for Node.
 func (r *Runner) box() buildbox.Box {
-	return buildbox.Box{Image: r.image, Purpose: "local-node-build", Env: []string{"npm_config_cache=/tmp/npm-cache"}}
+	return buildbox.Box{Image: r.image, Purpose: "local-node-build", Env: []string{"npm_config_cache=/tmp/npm-cache"}, Sandbox: r.sandbox}
 }
 
 // execute runs script in the sealed container and gives its exit codes and
