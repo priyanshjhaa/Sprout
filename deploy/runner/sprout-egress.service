@@ -1,0 +1,19 @@
+# Applies Sprout's network house rules whenever Docker starts, including after
+# a reboot. Install:
+#   sudo install -m 0755 sprout-egress /usr/local/sbin/sprout-egress
+#   sudo install -m 0644 sprout-egress.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now sprout-egress
+[Unit]
+Description=Sprout network house rules for apps
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/sprout-egress apply
+ExecStop=/usr/local/sbin/sprout-egress remove
+
+[Install]
+WantedBy=multi-user.target docker.service

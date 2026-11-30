@@ -15,6 +15,7 @@ import (
 
 const (
 	networkName    = "sprout-runtime"
+	bridgeName     = "sprout0"
 	appPort        = "3000"
 	labelPurpose   = "io.sprout.purpose"
 	labelApp       = "io.sprout.application"
@@ -30,7 +31,7 @@ var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-
 // Docker CLI, the same trusted boundary the build runner uses. It is local
 // developer infrastructure: the daemon must be one the operator trusts.
 // Each runtime runs in the pinned image its release was built with.
-type Docker struct{ node, python, sandbox string }
+type Docker struct{ node, python, sandbox, egress string }
 
 // WithSandbox runs every release container (the unpacking helper and the
 // application) under the named container runtime and returns d.
@@ -212,6 +213,12 @@ func (d *Docker) runArgs(r Release) []string {
 		"--workdir", "/app", "--network", networkName, "--publish", "127.0.0.1::"+appPort,
 		"--env", "PORT="+appPort, "--env", "HOME=/tmp",
 	)
+	if d.egress == EgressWebOnly {
+		// The firewall lets apps look names up only at the resolvers this
+		// file names. Docker's own resolver (127.0.0.11) does not work
+		// under gVisor, and pointing elsewhere would be blocked anyway.
+		args = append(args, "--mount", "type=bind,src="+ResolvConf+",dst=/etc/resolv.conf,readonly")
+	}
 	if r.Runtime == RuntimePython {
 		// Packages live in the release's site-packages/, and their commands
 		// (gunicorn, uvicorn) in its bin/. The release is read-only, so Python
@@ -226,14 +233,16 @@ func (d *Docker) runArgs(r Release) []string {
 }
 
 // ensureNetwork creates the shared app network once. Inter-container traffic
-// is disabled so one untrusted app cannot probe another; outbound traffic
-// stays allowed because real apps call other services.
+// is disabled so one untrusted app cannot probe another. Its bridge is named
+// sprout0 so the host's firewall (deploy/runner/sprout-egress) can tell app
+// traffic from everything else; what apps may reach is that firewall's job.
 func ensureNetwork(ctx context.Context) error {
 	if docker(ctx, nil, nil, "network", "inspect", networkName) == nil {
 		return nil
 	}
 	err := docker(ctx, nil, nil, "network", "create", "--driver", "bridge",
-		"--opt", "com.docker.network.bridge.enable_icc=false", "--label", labelPurpose+"=app-network", networkName)
+		"--opt", "com.docker.network.bridge.enable_icc=false", "--opt", "com.docker.network.bridge.name="+bridgeName,
+		"--label", labelPurpose+"=app-network", networkName)
 	if err != nil && docker(ctx, nil, nil, "network", "inspect", networkName) == nil {
 		return nil // lost a creation race
 	}

@@ -137,7 +137,14 @@ func realMain() int {
 			logger.Error("runtime driver configuration invalid")
 			return 1
 		}
-		driver.WithSandbox(builds.ContainerRuntime)
+		driver.WithSandbox(builds.ContainerRuntime).WithEgress(builds.AppNetwork)
+		// In web-only mode the host's firewall must already be in force:
+		// prove it from inside the app network before any app can start.
+		if err := driver.CheckEgress(ctx); err != nil {
+			logger.Error("SPROUT_APP_NETWORK=web-only but the host's network rules are not in force; run deploy/runner/sprout-egress apply", "detail", err.Error())
+			return 1
+		}
+		logger.Info("app network", "policy", builds.AppNetwork)
 		// Applications do not survive a restart: remove their containers and any
 		// release files that no live deployment owns. Live ones start on demand.
 		cleanCtx, cleanCancel := context.WithTimeout(ctx, 30*time.Second)

@@ -1,0 +1,93 @@
+#!/bin/sh
+# sprout-egress: the network house rules for apps on a Sprout runner host.
+#
+#   sudo sprout-egress apply    install or refresh the rules (idempotent)
+#   sudo sprout-egress remove   take them out again
+#   sudo sprout-egress status   print the rules in force
+#
+# Apps run on the Docker bridge "sprout0" (Sprout creates it with that name).
+# Traffic an app starts may only go to:
+#   - the public internet on TCP ports 80 and 443 (web APIs such as Stripe)
+#   - the two DNS resolvers below, on port 53, to look names up
+# Everything else is rejected:
+#   - private, link-local and cloud metadata addresses (the provider's network,
+#     169.254.169.254, other apps, this host itself)
+#   - every other port, including email (25, 465, 587)
+# Replies to visitors are untouched: they belong to connections the visitor
+# started. Rejections use ICMP "administratively prohibited", which apps see
+# at once as "No route to host"; Sprout's startup check relies on that
+# answer to tell "blocked" from "nothing listening".
+set -eu
+
+BRIDGE=sprout0
+RESOLVERS="1.1.1.1 8.8.8.8"
+RESOLV_CONF=/etc/sprout/resolv.conf
+# Addresses an app must never reach (IANA special-purpose IPv4 blocks).
+# 192.0.2.0/24 (TEST-NET-1) is deliberately absent: it is never routed, so
+# Sprout's startup check uses it as a stand-in "public" address.
+FORBIDDEN="0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/4 240.0.0.0/4"
+REJECT="REJECT --reject-with icmp-admin-prohibited"
+
+unhook() {
+  while iptables -D DOCKER-USER -i "$BRIDGE" -j SPROUT-EGRESS 2>/dev/null; do :; done
+  while iptables -D INPUT -i "$BRIDGE" -j SPROUT-HOST 2>/dev/null; do :; done
+}
+
+apply() {
+  mkdir -p "$(dirname "$RESOLV_CONF")"
+  {
+    for resolver in $RESOLVERS; do echo "nameserver $resolver"; done
+    echo "options ndots:0 timeout:2 attempts:2"
+  } > "$RESOLV_CONF.tmp"
+  chmod 0644 "$RESOLV_CONF.tmp"
+  mv "$RESOLV_CONF.tmp" "$RESOLV_CONF"
+
+  # Forwarded traffic: an app reaching anything beyond this host.
+  iptables -N SPROUT-EGRESS 2>/dev/null || iptables -F SPROUT-EGRESS
+  iptables -A SPROUT-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+  for resolver in $RESOLVERS; do
+    iptables -A SPROUT-EGRESS -d "$resolver" -p udp --dport 53 -j RETURN
+    iptables -A SPROUT-EGRESS -d "$resolver" -p tcp --dport 53 -j RETURN
+  done
+  for block in $FORBIDDEN; do
+    iptables -A SPROUT-EGRESS -d "$block" -j $REJECT
+  done
+  iptables -A SPROUT-EGRESS -p tcp -m multiport --dports 80,443 -j RETURN
+  iptables -A SPROUT-EGRESS -j $REJECT
+
+  # Traffic to this host itself (SSH, the Docker API, Sprout's own ports).
+  iptables -N SPROUT-HOST 2>/dev/null || iptables -F SPROUT-HOST
+  iptables -A SPROUT-HOST -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+  iptables -A SPROUT-HOST -j $REJECT
+
+  # Docker sends forwarded container traffic through DOCKER-USER first and
+  # leaves that chain alone; it creates it when it starts.
+  iptables -N DOCKER-USER 2>/dev/null || true
+  unhook
+  iptables -I DOCKER-USER 1 -i "$BRIDGE" -j SPROUT-EGRESS
+  iptables -I INPUT 1 -i "$BRIDGE" -j SPROUT-HOST
+  echo "sprout-egress: rules applied to $BRIDGE"
+}
+
+remove() {
+  unhook
+  for chain in SPROUT-EGRESS SPROUT-HOST; do
+    iptables -F "$chain" 2>/dev/null || true
+    iptables -X "$chain" 2>/dev/null || true
+  done
+  echo "sprout-egress: rules removed"
+}
+
+status() {
+  iptables -S DOCKER-USER | grep -- "-i $BRIDGE" || echo "not hooked into DOCKER-USER"
+  iptables -S INPUT | grep -- "-i $BRIDGE" || echo "not hooked into INPUT"
+  iptables -S SPROUT-EGRESS 2>/dev/null || true
+  iptables -S SPROUT-HOST 2>/dev/null || true
+}
+
+case "${1:-}" in
+  apply) apply ;;
+  remove) remove ;;
+  status) status ;;
+  *) echo "usage: sprout-egress apply|remove|status" >&2; exit 2 ;;
+esac
