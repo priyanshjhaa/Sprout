@@ -50,12 +50,15 @@ type Apps struct {
 // default packages beside the artifacts: verified npm tarballs and Python
 // wheels, each named by its digest. SPROUT_CONTAINER_RUNTIME picks the
 // container runtime for builds and apps: runc (the default) or runsc, gVisor.
+// SPROUT_APP_NETWORK is open (the default) or web-only, which expects the
+// host's firewall (deploy/runner/sprout-egress) and checks it at startup.
 type LocalBuilds struct {
 	Enabled               bool
 	SourceDirectory       string
 	ArtifactDirectory     string
 	PackageCacheDirectory string
 	ContainerRuntime      string
+	AppNetwork            string
 }
 
 type LookupEnv func(key string) (string, bool)
@@ -152,6 +155,15 @@ func loadLocalBuilds(lookupEnv LookupEnv, address string) (LocalBuilds, error) {
 	var err error
 	if builds.ContainerRuntime, err = sandbox.Parse(strings.TrimSpace(runtime)); err != nil {
 		return LocalBuilds{}, fmt.Errorf("SPROUT_CONTAINER_RUNTIME must be runc or runsc")
+	}
+	network, _ := lookupEnv("SPROUT_APP_NETWORK")
+	switch network = strings.TrimSpace(network); network {
+	case "", "open":
+		builds.AppNetwork = "open"
+	case "web-only":
+		builds.AppNetwork = "web-only"
+	default:
+		return LocalBuilds{}, fmt.Errorf("SPROUT_APP_NETWORK must be open or web-only")
 	}
 	return builds, nil
 }

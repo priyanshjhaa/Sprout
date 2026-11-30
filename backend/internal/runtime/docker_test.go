@@ -58,6 +58,8 @@ func assertLockedDown(t *testing.T, args []string) {
 			t.Errorf("run args missing %q", want)
 		}
 	}
+	// The only host file an app may see is Sprout's resolver list, read-only.
+	joined = strings.ReplaceAll(joined, " --mount type=bind,src="+ResolvConf+",dst=/etc/resolv.conf,readonly ", " ")
 	for _, banned := range []string{"--privileged", "--network host", "--ipc", "docker.sock", "--volume", " -v ", "type=bind", "--cap-add", "--device"} {
 		if strings.Contains(joined, banned) {
 			t.Errorf("run args contain %q", banned)

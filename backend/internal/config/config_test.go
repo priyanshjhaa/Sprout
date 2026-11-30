@@ -211,6 +211,14 @@ func TestLocalBuilds(t *testing.T) {
 	if on.LocalBuilds.ContainerRuntime != "runc" {
 		t.Fatalf("default container runtime %q, want runc", on.LocalBuilds.ContainerRuntime)
 	}
+	if on.LocalBuilds.AppNetwork != "open" {
+		t.Fatalf("default app network %q, want open", on.LocalBuilds.AppNetwork)
+	}
+	webOnly := with(enabled)
+	webOnly["SPROUT_APP_NETWORK"] = "web-only"
+	if guarded, err := Load(lookup(webOnly)); err != nil || guarded.LocalBuilds.AppNetwork != "web-only" {
+		t.Fatalf("web-only: %+v %v", guarded.LocalBuilds, err)
+	}
 	gvisor := with(enabled)
 	gvisor["SPROUT_CONTAINER_RUNTIME"] = "runsc"
 	if sandboxed, err := Load(lookup(gvisor)); err != nil || sandboxed.LocalBuilds.ContainerRuntime != "runsc" {
@@ -229,6 +237,7 @@ func TestLocalBuilds(t *testing.T) {
 		"relative package cache": {"SPROUT_PACKAGE_CACHE_DIR": "npm"},
 		"package cache shared":   {"SPROUT_PACKAGE_CACHE_DIR": "/private/tmp/sprout-artifacts"},
 		"unknown runtime":        {"SPROUT_CONTAINER_RUNTIME": "kata"},
+		"unknown network":        {"SPROUT_APP_NETWORK": "closed"},
 	} {
 		values := with(enabled)
 		for key, value := range extra {
