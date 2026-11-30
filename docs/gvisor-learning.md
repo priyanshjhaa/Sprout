@@ -131,7 +131,7 @@ The `api-gvisor` entry in `.claude/launch.json` runs the API the same way.
 
 ## Known gaps
 
-- Only the wall is done. The network house rules (block email ports, private addresses and the cloud metadata address), the phone-home runner and the two-box split are the next steps.
+- Only the wall is done here. The network house rules came next (see `docs/network-rules-learning.md`). The phone-home runner and the two-box split are still to come.
 - gVisor's memory and wake costs grow with the number of awake apps. The numbers above come from a laptop VM, not a real VPS.
 
 ## Explain-back checkpoint
