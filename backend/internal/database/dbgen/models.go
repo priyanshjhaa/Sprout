@@ -686,6 +686,16 @@ type EnvironmentVariableMetadatum struct {
 	UpdatedAt      pgtype.Timestamptz     `json:"updated_at"`
 }
 
+type Runner struct {
+	ID         pgtype.UUID        `json:"id"`
+	Name       string             `json:"name"`
+	TokenHash  string             `json:"token_hash"`
+	Hint       string             `json:"hint"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	LastSeenAt pgtype.Timestamptz `json:"last_seen_at"`
+	RevokedAt  pgtype.Timestamptz `json:"revoked_at"`
+}
+
 type SourceConnection struct {
 	ID              pgtype.UUID        `json:"id"`
 	ApplicationID   pgtype.UUID        `json:"application_id"`

@@ -26,6 +26,7 @@ import (
 	"github.com/priyanshjhaa/Sprout/backend/internal/npmfetch"
 	"github.com/priyanshjhaa/Sprout/backend/internal/pypifetch"
 	"github.com/priyanshjhaa/Sprout/backend/internal/pythonapp"
+	runnerpkg "github.com/priyanshjhaa/Sprout/backend/internal/runner"
 	apprt "github.com/priyanshjhaa/Sprout/backend/internal/runtime"
 	"github.com/priyanshjhaa/Sprout/backend/internal/sandbox"
 	"github.com/priyanshjhaa/Sprout/backend/internal/sharing"
@@ -235,6 +236,8 @@ func realMain() int {
 			httpapi.RegisterBuildStreamRoutes(api, worker, logger, ctx)
 		}
 	})
+
+	httpapi.RegisterRunnerRoutes(router, runnerpkg.NewService(runnerpkg.NewSQLRepository(queries)), logger)
 
 	return run(ctx, appConfig, logger, router, appsServer)
 }

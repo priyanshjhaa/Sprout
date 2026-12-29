@@ -11,7 +11,30 @@ tags:
   - name: Identity
   - name: Sharing
   - name: Tokens
+  - name: Runners
+    description: For the sprout-runner program only. No other credential works here, and a runner token works nowhere else.
 paths:
+  /runner/v1/self:
+    get:
+      tags: [Runners]
+      summary: Name the runner this token belongs to
+      security: [{ runnerToken: [] }]
+      responses:
+        "200":
+          description: The authenticated runner
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, name]
+                properties:
+                  id: { type: string, format: uuid }
+                  name: { type: string }
+        "401":
+          description: runner_unauthenticated. The token is invalid or revoked; retrying cannot help.
+        "503":
+          description: runner_lookup_unavailable. The token could not be checked; retry later.
   /api/v1/me:
     get:
       tags: [Identity]
@@ -832,6 +855,11 @@ components:
         It acts as its owner but only on the operations that list this scheme; every other
         operation (team, invitations, access grants, lifecycle changes, and token management
         itself) refuses tokens with 403 token_not_permitted.
+    runnerToken:
+      type: http
+      scheme: bearer
+      bearerFormat: sprout_run_…
+      description: A runner's token, created with sprout-admin on the machine that holds the database.
     clerkSession:
       type: http
       scheme: bearer
