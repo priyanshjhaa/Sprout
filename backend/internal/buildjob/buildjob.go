@@ -1,44 +1,28 @@
 // Package buildjob runs real deployments (Node apps, Python apps and static
-// sites) on the deployment worker: it loads an uploaded source archive,
-// prepares and validates it, downloads its locked packages, builds it in a
-// sealed offline container, stores the output as an artifact, then
-// provisions, starts and health-checks the release through the runtime
-// driver. Only a release that answers /health is reported live.
+// sites) on the deployment worker: it loads an uploaded source archive, has it
+// built (here, or by a runner on another machine), stores the output as an
+// artifact, then provisions, starts and health-checks the release through the
+// runtime driver. Only a release that answers /health is reported live.
 package buildjob
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"io/fs"
 	"log/slog"
 	"time"
 
 	"github.com/priyanshjhaa/Sprout/backend/internal/artifact"
+	"github.com/priyanshjhaa/Sprout/backend/internal/build"
 	"github.com/priyanshjhaa/Sprout/backend/internal/deployment"
-	"github.com/priyanshjhaa/Sprout/backend/internal/nodeapp"
-	"github.com/priyanshjhaa/Sprout/backend/internal/npmfetch"
-	"github.com/priyanshjhaa/Sprout/backend/internal/pypifetch"
-	"github.com/priyanshjhaa/Sprout/backend/internal/pythonapp"
 	rt "github.com/priyanshjhaa/Sprout/backend/internal/runtime"
-	"github.com/priyanshjhaa/Sprout/backend/internal/source"
 	"github.com/priyanshjhaa/Sprout/backend/internal/staticsite"
 )
 
-// Builder turns a prepared source tree into a bounded output archive.
-// *nodeapp.Runner implements it; tests substitute a fake.
+// Builder turns source into a release. *build.Builder does it on this machine;
+// *buildqueue.Queue hands it to a runner and waits. inspected is called once,
+// when the kind of app is known and the build itself is about to start.
 type Builder interface {
-	// BuildFiles builds a server: dist/, package.json and node_modules.
-	BuildFiles(ctx context.Context, files fs.FS) ([]byte, error)
-	// BuildWebsite builds a project without a start script into a static
-	// site archive of its dist/ folder.
-	BuildWebsite(ctx context.Context, files fs.FS) ([]byte, error)
-}
-
-// PythonBuilder builds a Python app: its files with site-packages/ installed.
-// *pythonapp.Runner implements it; tests substitute a fake.
-type PythonBuilder interface {
-	BuildFiles(ctx context.Context, files fs.FS) ([]byte, error)
+	Build(ctx context.Context, job build.Job, inspected func(runtime string) error) (build.Output, error)
 }
 
 // HealthCheck waits until the instance at endpoint is serving, or fails.
@@ -54,15 +38,14 @@ func DefaultHealthCheck(ctx context.Context, endpoint string) error {
 type Runner struct {
 	sources, artifacts *artifact.Store
 	builder            Builder
-	python             PythonBuilder
 	driver             rt.Driver
 	healthy            HealthCheck
 	simulation         deployment.Runner
 	logger             *slog.Logger
 }
 
-func NewRunner(sources, artifacts *artifact.Store, builder Builder, python PythonBuilder, driver rt.Driver, healthy HealthCheck, simulation deployment.Runner, logger *slog.Logger) *Runner {
-	return &Runner{sources: sources, artifacts: artifacts, builder: builder, python: python, driver: driver, healthy: healthy, simulation: simulation, logger: logger}
+func NewRunner(sources, artifacts *artifact.Store, builder Builder, driver rt.Driver, healthy HealthCheck, simulation deployment.Runner, logger *slog.Logger) *Runner {
+	return &Runner{sources: sources, artifacts: artifacts, builder: builder, driver: driver, healthy: healthy, simulation: simulation, logger: logger}
 }
 
 func (r *Runner) Run(ctx context.Context, work deployment.Work, steps deployment.Steps) (deployment.Outcome, error) {
@@ -79,62 +62,25 @@ func (r *Runner) Run(ctx context.Context, work deployment.Work, steps deployment
 	if err != nil {
 		return deployment.Outcome{}, classify(err)
 	}
-	// The prepared tree exists only inside this callback, so the source and
-	// build stages both run within it; the tree is removed when it returns.
-	var output []byte
-	kind := rt.RuntimeNode
-	_, err = source.WithArchive(ctx, bytes.NewReader(data), func(ctx context.Context, files fs.FS) error {
-		// A package.json makes it a Node app, a requirements.txt a Python app;
-		// anything else must be a static site.
-		var build func(context.Context, fs.FS) ([]byte, error)
-		switch _, statErr := fs.Stat(files, "package.json"); {
-		case statErr == nil:
-			if err := nodeapp.Validate(ctx, files); err != nil {
-				return err
-			}
-			// Without a start script the project builds a website: its dist/
-			// is served like a static site and no process runs.
-			build = r.builder.BuildFiles
-			if nodeapp.IsWebsite(files) {
-				kind, build = rt.RuntimeStatic, r.builder.BuildWebsite
-			}
-		case pythonapp.IsPython(files):
-			if err := pythonapp.Validate(ctx, files); err != nil {
-				return err
-			}
-			if r.python == nil {
-				return pythonapp.ErrImage
-			}
-			kind, build = rt.RuntimePython, r.python.BuildFiles
-		default:
-			kind = rt.RuntimeStatic
-			built, err := prepareStatic(ctx, files, steps)
-			output = built
-			return err
-		}
-		if err := steps.SetRuntime(kind); err != nil {
+	output, err := r.builder.Build(ctx, build.Job{ID: work.DeploymentID, Source: data}, func(runtime string) error {
+		if err := steps.SetRuntime(runtime); err != nil {
 			return err
 		}
 		if err := steps.Complete("source"); err != nil {
 			return err
 		}
-		if err := steps.Begin("build"); err != nil {
-			return err
-		}
-		built, err := build(ctx, files)
-		if err != nil {
-			return err
-		}
-		output = built
-		return steps.Complete("build")
+		return steps.Begin("build")
 	})
 	if err != nil {
 		return deployment.Outcome{}, classify(err)
 	}
+	if err := steps.Complete("build"); err != nil {
+		return deployment.Outcome{}, err
+	}
 	if err := steps.Begin("package"); err != nil {
 		return deployment.Outcome{}, err
 	}
-	stored, err := r.artifacts.Save(ctx, output)
+	stored, err := r.artifacts.Save(ctx, output.Archive)
 	if err != nil {
 		return deployment.Outcome{}, classify(err)
 	}
@@ -144,32 +90,10 @@ func (r *Runner) Run(ctx context.Context, work deployment.Work, steps deployment
 	if err := steps.Complete("package"); err != nil {
 		return outcome, err
 	}
-	if kind == rt.RuntimeStatic {
-		return goLiveStatic(output, outcome, steps)
+	if output.Runtime == rt.RuntimeStatic {
+		return goLiveStatic(output.Archive, outcome, steps)
 	}
-	return r.goLive(ctx, work, kind, output, outcome, steps)
-}
-
-// prepareStatic validates a static site and packs it. There is nothing to
-// build, so the build stage completes immediately.
-func prepareStatic(ctx context.Context, files fs.FS, steps deployment.Steps) ([]byte, error) {
-	if err := staticsite.Validate(ctx, files); err != nil {
-		return nil, err
-	}
-	if err := steps.SetRuntime(rt.RuntimeStatic); err != nil {
-		return nil, err
-	}
-	if err := steps.Complete("source"); err != nil {
-		return nil, err
-	}
-	if err := steps.Begin("build"); err != nil {
-		return nil, err
-	}
-	packed, err := staticsite.Pack(ctx, files)
-	if err != nil {
-		return nil, err
-	}
-	return packed, steps.Complete("build")
+	return r.goLive(ctx, work, output.Runtime, output.Archive, outcome, steps)
 }
 
 // goLiveStatic finishes a static release. Its files are the stored artifact, so
@@ -298,40 +222,20 @@ func (r *Runner) remove(ctx context.Context, store *artifact.Store, blob artifac
 	}
 }
 
-// knownFailures are errors whose text is already a stable, user-safe code.
-var knownFailures = []error{
-	source.ErrInvalid, source.ErrLimit, source.ErrSensitive, source.ErrStorage, source.ErrCleanup,
-	nodeapp.ErrContract, nodeapp.ErrImage, nodeapp.ErrDependencies, nodeapp.ErrInstall, nodeapp.ErrBuild,
-	npmfetch.ErrUnavailable, npmfetch.ErrIntegrity, npmfetch.ErrTooLarge, npmfetch.ErrNotFound, npmfetch.ErrLockfile, npmfetch.ErrCache,
-	nodeapp.ErrArtifact, nodeapp.ErrArtifactSize, nodeapp.ErrDocker, nodeapp.ErrCleanup,
-	pythonapp.ErrImage, pythonapp.ErrDependencies, pythonapp.ErrInstall, pythonapp.ErrBuild,
-	pythonapp.ErrArtifact, pythonapp.ErrArtifactSize, pythonapp.ErrDocker, pythonapp.ErrCleanup,
-	pypifetch.ErrUnavailable, pypifetch.ErrIntegrity, pypifetch.ErrTooLarge, pypifetch.ErrNotFound, pypifetch.ErrNoWheel, pypifetch.ErrRequirements, pypifetch.ErrCache,
-	staticsite.ErrContract, artifact.ErrStorage,
-}
-
-// Runtime failures are classified where they happen (runtimeFailure and
-// goLive), because the same driver error means different things per stage.
-
-// classify gives known failures their code. Anything else, including progress
-// persistence errors and cancellation, passes through for the manager to map.
+// classify gives failures from loading, building and storing their code.
+// Anything else, including progress persistence errors and cancellation,
+// passes through for the manager to map. Runtime failures are classified
+// where they happen (runtimeFailure and goLive), because the same driver
+// error means different things per stage.
 func classify(err error) error {
-	if errors.Is(err, artifact.ErrMissing) || errors.Is(err, artifact.ErrCorrupt) {
+	var failure *build.Failure
+	switch {
+	case errors.As(err, &failure):
+		return &deployment.Failure{Code: failure.Code, Err: err}
+	case errors.Is(err, artifact.ErrMissing), errors.Is(err, artifact.ErrCorrupt):
 		return &deployment.Failure{Code: "source_unavailable", Err: err}
-	}
-	// A contract failure names the rule that failed (a stable, user-safe code).
-	var contract *nodeapp.ContractError
-	if errors.As(err, &contract) {
-		return &deployment.Failure{Code: contract.Code, Err: err}
-	}
-	var python *pythonapp.ContractError
-	if errors.As(err, &python) {
-		return &deployment.Failure{Code: python.Code, Err: err}
-	}
-	for _, known := range knownFailures {
-		if errors.Is(err, known) {
-			return &deployment.Failure{Code: known.Error(), Err: err}
-		}
+	case errors.Is(err, artifact.ErrStorage):
+		return &deployment.Failure{Code: artifact.ErrStorage.Error(), Err: err}
 	}
 	return err
 }

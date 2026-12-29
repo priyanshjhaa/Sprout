@@ -580,3 +580,26 @@ func (r *SQLRepository) SetRuntime(ctx context.Context, id, kind string) error {
 	}
 	return nil
 }
+
+// AssignRunner records which runner was given a building deployment.
+func (r *SQLRepository) AssignRunner(ctx context.Context, id, runnerID string) error {
+	if err := r.CheckOwnership(ctx); err != nil {
+		return err
+	}
+	jobID, err := parseID(id)
+	if err != nil {
+		return err
+	}
+	runner, err := parseID(runnerID)
+	if err != nil {
+		return err
+	}
+	count, err := dbgen.New(r.pool).AssignDeploymentRunner(ctx, dbgen.AssignDeploymentRunnerParams{ID: jobID, RunnerID: runner})
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return ErrConflict
+	}
+	return nil
+}

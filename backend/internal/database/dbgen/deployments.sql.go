@@ -34,6 +34,24 @@ func (q *Queries) AdvanceDeploymentStage(ctx context.Context, arg AdvanceDeploym
 	return result.RowsAffected(), nil
 }
 
+const assignDeploymentRunner = `-- name: AssignDeploymentRunner :execrows
+UPDATE deployments SET runner_id = $2 WHERE id = $1 AND status = 'building' AND NOT simulated
+`
+
+type AssignDeploymentRunnerParams struct {
+	ID       pgtype.UUID `json:"id"`
+	RunnerID pgtype.UUID `json:"runner_id"`
+}
+
+// Which runner was given the build, kept so a bad runner's work can be traced.
+func (q *Queries) AssignDeploymentRunner(ctx context.Context, arg AssignDeploymentRunnerParams) (int64, error) {
+	result, err := q.db.Exec(ctx, assignDeploymentRunner, arg.ID, arg.RunnerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const createDeployment = `-- name: CreateDeployment :one
 
 INSERT INTO deployments(application_id, triggered_by, simulated)
@@ -43,7 +61,7 @@ JOIN workspace_memberships m ON m.workspace_id = w.id AND m.user_id = $1
 WHERE w.slug = $3 AND a.id = $4 AND a.lifecycle = 'active'
 AND (m.role = 'owner' OR a.created_by = m.user_id OR (a.access_mode = 'workspace' AND m.role = 'editor')
  OR EXISTS(SELECT 1 FROM application_access_grants g WHERE g.application_id = a.id AND g.user_id = m.user_id AND g.role = 'editor'))
-RETURNING id, application_id, source_connection_id, triggered_by, status, branch, commit_sha, failure_code, duration_ms, created_at, started_at, finished_at, simulated, artifact_id, artifact_sha256, artifact_bytes, runtime
+RETURNING id, application_id, source_connection_id, triggered_by, status, branch, commit_sha, failure_code, duration_ms, created_at, started_at, finished_at, simulated, artifact_id, artifact_sha256, artifact_bytes, runtime, runner_id
 `
 
 type CreateDeploymentParams struct {
@@ -81,6 +99,7 @@ func (q *Queries) CreateDeployment(ctx context.Context, arg CreateDeploymentPara
 		&i.ArtifactSha256,
 		&i.ArtifactBytes,
 		&i.Runtime,
+		&i.RunnerID,
 	)
 	return i, err
 }
@@ -172,7 +191,7 @@ func (q *Queries) FinishDeploymentStages(ctx context.Context, arg FinishDeployme
 }
 
 const getDeployment = `-- name: GetDeployment :one
-SELECT d.id, d.application_id, d.source_connection_id, d.triggered_by, d.status, d.branch, d.commit_sha, d.failure_code, d.duration_ms, d.created_at, d.started_at, d.finished_at, d.simulated, d.artifact_id, d.artifact_sha256, d.artifact_bytes, d.runtime FROM deployments d
+SELECT d.id, d.application_id, d.source_connection_id, d.triggered_by, d.status, d.branch, d.commit_sha, d.failure_code, d.duration_ms, d.created_at, d.started_at, d.finished_at, d.simulated, d.artifact_id, d.artifact_sha256, d.artifact_bytes, d.runtime, d.runner_id FROM deployments d
 JOIN applications a ON a.id = d.application_id
 JOIN workspaces w ON w.id = a.workspace_id
 JOIN workspace_memberships m ON m.workspace_id = w.id AND m.user_id = $1
@@ -217,6 +236,7 @@ func (q *Queries) GetDeployment(ctx context.Context, arg GetDeploymentParams) (D
 		&i.ArtifactSha256,
 		&i.ArtifactBytes,
 		&i.Runtime,
+		&i.RunnerID,
 	)
 	return i, err
 }
@@ -317,7 +337,7 @@ func (q *Queries) ListDeploymentStages(ctx context.Context, deploymentID pgtype.
 }
 
 const listDeployments = `-- name: ListDeployments :many
-SELECT d.id, d.application_id, d.source_connection_id, d.triggered_by, d.status, d.branch, d.commit_sha, d.failure_code, d.duration_ms, d.created_at, d.started_at, d.finished_at, d.simulated, d.artifact_id, d.artifact_sha256, d.artifact_bytes, d.runtime FROM deployments d
+SELECT d.id, d.application_id, d.source_connection_id, d.triggered_by, d.status, d.branch, d.commit_sha, d.failure_code, d.duration_ms, d.created_at, d.started_at, d.finished_at, d.simulated, d.artifact_id, d.artifact_sha256, d.artifact_bytes, d.runtime, d.runner_id FROM deployments d
 JOIN applications a ON a.id = d.application_id
 JOIN workspaces w ON w.id = a.workspace_id
 JOIN workspace_memberships m ON m.workspace_id = w.id AND m.user_id = $1
@@ -366,6 +386,7 @@ func (q *Queries) ListDeployments(ctx context.Context, arg ListDeploymentsParams
 			&i.ArtifactSha256,
 			&i.ArtifactBytes,
 			&i.Runtime,
+			&i.RunnerID,
 		); err != nil {
 			return nil, err
 		}
@@ -475,7 +496,7 @@ func (q *Queries) ListReferencedArtifacts(ctx context.Context) ([]string, error)
 }
 
 const lockDeployment = `-- name: LockDeployment :one
-SELECT id, application_id, source_connection_id, triggered_by, status, branch, commit_sha, failure_code, duration_ms, created_at, started_at, finished_at, simulated, artifact_id, artifact_sha256, artifact_bytes, runtime FROM deployments WHERE id = $1 FOR UPDATE
+SELECT id, application_id, source_connection_id, triggered_by, status, branch, commit_sha, failure_code, duration_ms, created_at, started_at, finished_at, simulated, artifact_id, artifact_sha256, artifact_bytes, runtime, runner_id FROM deployments WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockDeployment(ctx context.Context, id pgtype.UUID) (Deployment, error) {
@@ -499,6 +520,7 @@ func (q *Queries) LockDeployment(ctx context.Context, id pgtype.UUID) (Deploymen
 		&i.ArtifactSha256,
 		&i.ArtifactBytes,
 		&i.Runtime,
+		&i.RunnerID,
 	)
 	return i, err
 }

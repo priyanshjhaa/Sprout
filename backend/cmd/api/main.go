@@ -15,7 +15,9 @@ import (
 	"github.com/priyanshjhaa/Sprout/backend/internal/apitoken"
 	"github.com/priyanshjhaa/Sprout/backend/internal/application"
 	"github.com/priyanshjhaa/Sprout/backend/internal/artifact"
+	"github.com/priyanshjhaa/Sprout/backend/internal/build"
 	"github.com/priyanshjhaa/Sprout/backend/internal/buildjob"
+	"github.com/priyanshjhaa/Sprout/backend/internal/buildqueue"
 	"github.com/priyanshjhaa/Sprout/backend/internal/config"
 	"github.com/priyanshjhaa/Sprout/backend/internal/database"
 	"github.com/priyanshjhaa/Sprout/backend/internal/database/dbgen"
@@ -23,8 +25,6 @@ import (
 	"github.com/priyanshjhaa/Sprout/backend/internal/httpapi"
 	"github.com/priyanshjhaa/Sprout/backend/internal/identity"
 	"github.com/priyanshjhaa/Sprout/backend/internal/nodeapp"
-	"github.com/priyanshjhaa/Sprout/backend/internal/npmfetch"
-	"github.com/priyanshjhaa/Sprout/backend/internal/pypifetch"
 	"github.com/priyanshjhaa/Sprout/backend/internal/pythonapp"
 	runnerpkg "github.com/priyanshjhaa/Sprout/backend/internal/runner"
 	apprt "github.com/priyanshjhaa/Sprout/backend/internal/runtime"
@@ -76,6 +76,7 @@ func realMain() int {
 	var appsServer *http.Server
 	var appURL func(workspaceSlug, applicationSlug string) string
 	var kickRuntime func()
+	var runnerBuilds httpapi.RunnerBuilds // nil unless builds go to a runner
 	if builds := appConfig.LocalBuilds; builds.Enabled {
 		if sources, err = artifact.Open(builds.SourceDirectory); err != nil {
 			logger.Error("SPROUT_SOURCE_DIR must be an existing private (0700) directory")
@@ -87,11 +88,6 @@ func realMain() int {
 			return 1
 		}
 		defer artifacts.Close()
-		packages, err := npmfetch.New(builds.PackageCacheDirectory, npmfetch.BuildPlatform())
-		if err != nil {
-			logger.Error("SPROUT_PACKAGE_CACHE_DIR must be an absolute directory private to this user (0700)")
-			return 1
-		}
 		// Every build and app container runs under one named runtime. Check
 		// the Docker host has it now, so a missing gVisor stops startup
 		// instead of failing each build, and never falls back to runc.
@@ -100,25 +96,19 @@ func realMain() int {
 			return 1
 		}
 		logger.Info("container runtime", "runtime", builds.ContainerRuntime)
-		builder, err := nodeapp.NewRunner(nodeapp.DefaultImage, 3*time.Minute, packages)
-		if err != nil {
-			logger.Error("node build runner configuration invalid")
-			return 1
+		// Builds happen here, or are handed to a runner on another machine.
+		var builder buildjob.Builder
+		if builds.UseRunner {
+			queue := buildqueue.New(deploymentRepository)
+			builder, runnerBuilds = queue, queue
+			logger.Info("builds wait for a sprout-runner")
+		} else {
+			if builder, err = build.NewDocker(builds.PackageCacheDirectory, builds.ContainerRuntime); err != nil {
+				logger.Error("SPROUT_PACKAGE_CACHE_DIR must be an absolute directory private to this user (0700)", "error", err.Error())
+				return 1
+			}
+			logger.Warn("local builds enabled: uploaded code is built in Docker on this machine")
 		}
-		builder.WithSandbox(builds.ContainerRuntime)
-		// Both registries share the cache: npm tarballs and Python wheels are
-		// named by different digests and cannot collide.
-		wheels, err := pypifetch.New(builds.PackageCacheDirectory, pypifetch.BuildPlatform())
-		if err != nil {
-			logger.Error("SPROUT_PACKAGE_CACHE_DIR must be an absolute directory private to this user (0700)")
-			return 1
-		}
-		pythonBuilder, err := pythonapp.NewRunner(pythonapp.DefaultImage, 3*time.Minute, wheels)
-		if err != nil {
-			logger.Error("python build runner configuration invalid")
-			return 1
-		}
-		pythonBuilder.WithSandbox(builds.ContainerRuntime)
 		// The worker lock is held and interrupted jobs are recovered, so nothing
 		// in flight can own a stored file: reclaim what a crash left behind.
 		sweepCtx, sweepCancel := context.WithTimeout(ctx, 30*time.Second)
@@ -182,11 +172,10 @@ func realMain() int {
 		kickRuntime = supervisor.Kick
 		appsServer = proxy.NewServer(appConfig.Apps.Address)
 		appURL = appConfig.Apps.URL
-		runner = buildjob.NewRunner(sources, artifacts, builder, pythonBuilder, driver, buildjob.DefaultHealthCheck, runner, logger)
+		runner = buildjob.NewRunner(sources, artifacts, builder, driver, buildjob.DefaultHealthCheck, runner, logger)
 		// Downloading packages, installing, building and starting can all take
 		// a while on a first build; later builds reuse the package cache.
 		jobTimeout = 6 * time.Minute
-		logger.Warn("local builds enabled: uploaded code runs in Docker on this machine")
 	}
 	worker, err := deployment.NewManager(deploymentRepository, runner, logger, 2, 8, jobTimeout)
 	if err != nil {
@@ -237,7 +226,7 @@ func realMain() int {
 		}
 	})
 
-	httpapi.RegisterRunnerRoutes(router, runnerpkg.NewService(runnerpkg.NewSQLRepository(queries)), logger)
+	httpapi.RegisterRunnerRoutes(router, runnerpkg.NewService(runnerpkg.NewSQLRepository(queries)), runnerBuilds, logger, ctx)
 
 	return run(ctx, appConfig, logger, router, appsServer)
 }

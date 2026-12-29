@@ -160,6 +160,13 @@ func TestSimulationRepositoryPostgreSQL(t *testing.T) {
 	_, err = repo.Get(ctx, scope, built.ID)
 	expect(err, ErrNotFound)
 	expect(repo.Start(ctx, realScope, built.ID), nil)
+	const someRunner = "99999999-9999-4999-8999-999999999999"
+	expect(repo.AssignRunner(ctx, built.ID, someRunner), nil)
+	expect(repo.AssignRunner(ctx, built.ID, "not an ID"), ErrInvalid)
+	var assigned string
+	if err := pool.QueryRow(ctx, "SELECT runner_id::text FROM deployments WHERE id=$1", built.ID).Scan(&assigned); err != nil || assigned != someRunner {
+		t.Fatalf("assigned runner %q: %v", assigned, err)
+	}
 	expect(repo.SetRuntime(ctx, built.ID, "java"), ErrInvalid)
 	expect(repo.SetRuntime(ctx, built.ID, "static"), nil)
 	realStages := append(stages[:], "provision", "release", "health_check")
@@ -201,6 +208,7 @@ func TestSimulationRepositoryPostgreSQL(t *testing.T) {
 		}
 	}
 	expect(repo.SetRuntime(ctx, built.ID, "node"), ErrConflict)
+	expect(repo.AssignRunner(ctx, built.ID, someRunner), ErrConflict)
 	// A newer release going live demotes this one in the same transaction.
 	next, err := repo.Create(ctx, realScope)
 	if err != nil {

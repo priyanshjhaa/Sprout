@@ -28,13 +28,21 @@ func runnerFromContext(ctx context.Context) runner.Identity {
 // session or a personal access token means nothing here, and a runner's token
 // means nothing there. A route is open to runners only by being in this
 // function. Creating runners is not here at all: that is sprout-admin's job.
-func RegisterRunnerRoutes(router chi.Router, runners RunnerAuthenticator, logger *slog.Logger) {
+// builds is nil when this API builds on its own machine; shutdown ends
+// requests that are only waiting for work.
+func RegisterRunnerRoutes(router chi.Router, runners RunnerAuthenticator, builds RunnerBuilds, logger *slog.Logger, shutdown context.Context) {
 	router.Route("/runner/v1", func(api chi.Router) {
 		api.Use(runnerAuthentication(runners, logger))
 		api.Get("/self", func(w http.ResponseWriter, r *http.Request) {
 			self := runnerFromContext(r.Context())
 			writeJSON(w, http.StatusOK, runnerResponse{ID: self.ID, Name: self.Name})
 		})
+		handler := &runnerBuildHandler{builds: builds, logger: logger, shutdown: shutdown, hold: claimHold, uploads: make(chan struct{}, maxReleaseUploads)}
+		if builds == nil {
+			api.Post("/builds/claim", handler.claim) // only to say why there is no work
+			return
+		}
+		handler.register(api)
 	})
 }
 

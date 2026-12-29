@@ -99,20 +99,6 @@ func New(baseURL, token, userAgent string) (*Client, error) {
 	}, nil
 }
 
-// Runner is how the API names the runner a runner token belongs to.
-type Runner struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-}
-
-// RunnerSelf resolves a runner token. The runner API answers only runner
-// tokens, so a client made with a personal access token gets a 401 here.
-func (c *Client) RunnerSelf(ctx context.Context) (Runner, error) {
-	var self Runner
-	err := c.do(ctx, http.MethodGet, "/runner/v1/self", nil, "", http.StatusOK, &self)
-	return self, err
-}
-
 type Workspace struct {
 	ID   string `json:"id"`
 	Slug string `json:"slug"`
@@ -222,9 +208,19 @@ func (c *Client) GetDeployment(ctx context.Context, workspace, applicationID, de
 
 // do sends one request and decodes a JSON response with the expected status.
 func (c *Client) do(ctx context.Context, method, path string, body io.Reader, contentType string, want int, into any) error {
-	request, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
+	response, err := c.send(ctx, method, path, body, contentType)
 	if err != nil {
 		return err
+	}
+	defer response.Body.Close()
+	return decode(response, want, into)
+}
+
+// send makes one authenticated request. The caller closes the body.
+func (c *Client) send(ctx context.Context, method, path string, body io.Reader, contentType string) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
+	if err != nil {
+		return nil, err
 	}
 	request.Header.Set("Authorization", "Bearer "+c.token)
 	request.Header.Set("Accept", "application/json")
@@ -232,11 +228,10 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader, co
 	if contentType != "" {
 		request.Header.Set("Content-Type", contentType)
 	}
-	response, err := c.http.Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
+	return c.http.Do(request)
+}
+
+func decode(response *http.Response, want int, into any) error {
 	limited := io.LimitReader(response.Body, maxJSONBytes)
 	if response.StatusCode != want {
 		return decodeError(response.StatusCode, limited)

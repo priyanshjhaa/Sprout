@@ -35,6 +35,120 @@ paths:
           description: runner_unauthenticated. The token is invalid or revoked; retrying cannot help.
         "503":
           description: runner_lookup_unavailable. The token could not be checked; retry later.
+  /runner/v1/builds/claim:
+    post:
+      tags: [Runners]
+      summary: Ask for a build
+      description: |
+        Held open for up to 25 seconds and answered as soon as a build is waiting.
+        The build is then leased to this runner for 60 seconds. Every other request
+        about it renews the lease; a silent runner loses it. All of those requests
+        may be repeated safely, and answer 410 once the runner no longer holds the build.
+      security: [{ runnerToken: [] }]
+      responses:
+        "200":
+          description: A build for this runner
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id]
+                properties:
+                  id: { type: string, format: uuid, description: The deployment being built }
+        "204": { description: No build is waiting; ask again }
+        "401": { $ref: "#/components/responses/RunnerUnauthenticated" }
+        "503":
+          description: runner_builds_off (this API builds on its own machine) or runner_lookup_unavailable. Retry later.
+  /runner/v1/builds/{buildId}/heartbeat:
+    parameters: [{ $ref: "#/components/parameters/BuildId" }]
+    post:
+      tags: [Runners]
+      summary: Keep the lease on a build
+      security: [{ runnerToken: [] }]
+      responses:
+        "204": { description: The lease was renewed }
+        "401": { $ref: "#/components/responses/RunnerUnauthenticated" }
+        "410": { $ref: "#/components/responses/BuildGone" }
+        "503": { $ref: "#/components/responses/RunnerBuildsUnavailable" }
+  /runner/v1/builds/{buildId}/source:
+    parameters: [{ $ref: "#/components/parameters/BuildId" }]
+    get:
+      tags: [Runners]
+      summary: Download the source archive to build
+      security: [{ runnerToken: [] }]
+      responses:
+        "200":
+          description: The uploaded archive, untrusted and exactly as received
+          content:
+            application/x-tar:
+              schema: { type: string, format: binary }
+        "401": { $ref: "#/components/responses/RunnerUnauthenticated" }
+        "410": { $ref: "#/components/responses/BuildGone" }
+        "503": { $ref: "#/components/responses/RunnerBuildsUnavailable" }
+  /runner/v1/builds/{buildId}/inspected:
+    parameters: [{ $ref: "#/components/parameters/BuildId" }]
+    post:
+      tags: [Runners]
+      summary: Report what kind of app the source is, as its build starts
+      security: [{ runnerToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [runtime]
+              properties:
+                runtime: { type: string, enum: [node, python, static] }
+      responses:
+        "204": { description: Recorded }
+        "401": { $ref: "#/components/responses/RunnerUnauthenticated" }
+        "409": { $ref: "#/components/responses/BuildReportInvalid" }
+        "410": { $ref: "#/components/responses/BuildGone" }
+        "503": { $ref: "#/components/responses/RunnerBuildsUnavailable" }
+  /runner/v1/builds/{buildId}/release:
+    parameters: [{ $ref: "#/components/parameters/BuildId" }]
+    put:
+      tags: [Runners]
+      summary: Upload the finished release, which ends the build
+      security: [{ runnerToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/x-tar:
+            schema: { type: string, format: binary, description: Up to 64 MiB }
+      responses:
+        "204": { description: Accepted }
+        "401": { $ref: "#/components/responses/RunnerUnauthenticated" }
+        "409": { $ref: "#/components/responses/BuildReportInvalid" }
+        "410": { $ref: "#/components/responses/BuildGone" }
+        "413": { description: release_too_large. The release is larger than 64 MiB. }
+        "503":
+          description: runner_uploads_busy or runner_builds_unavailable. Retry later.
+  /runner/v1/builds/{buildId}/failure:
+    parameters: [{ $ref: "#/components/parameters/BuildId" }]
+    post:
+      tags: [Runners]
+      summary: Report that the build failed, which ends it
+      security: [{ runnerToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code]
+              properties:
+                code: { type: string, description: "A stable failure code, never source text or build output" }
+      responses:
+        "204": { description: Recorded }
+        "401": { $ref: "#/components/responses/RunnerUnauthenticated" }
+        "409": { $ref: "#/components/responses/BuildReportInvalid" }
+        "410": { $ref: "#/components/responses/BuildGone" }
+        "503": { $ref: "#/components/responses/RunnerBuildsUnavailable" }
   /api/v1/me:
     get:
       tags: [Identity]
@@ -866,6 +980,11 @@ components:
       bearerFormat: JWT
       description: Clerk session token verified by the Go API and mapped to a Sprout user.
   parameters:
+    BuildId:
+      name: buildId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     SimulationId:
       name: deploymentId
       in: path
@@ -1156,6 +1275,14 @@ components:
             requestId:
               type: string
   responses:
+    RunnerUnauthenticated:
+      description: runner_unauthenticated. The token is invalid or revoked; retrying cannot help.
+    BuildGone:
+      description: build_gone. This runner does not hold the build. It finished, was cancelled or its lease ran out; stop working on it.
+    BuildReportInvalid:
+      description: build_report_invalid. The report does not fit the build's current state.
+    RunnerBuildsUnavailable:
+      description: runner_builds_unavailable or runner_lookup_unavailable. Retry later.
     SimulationUnavailable:
       description: Queue full or simulation worker unavailable; no new job accepted
       headers:

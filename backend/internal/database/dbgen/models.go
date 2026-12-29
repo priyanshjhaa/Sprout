@@ -665,6 +665,7 @@ type Deployment struct {
 	ArtifactSha256     pgtype.Text        `json:"artifact_sha256"`
 	ArtifactBytes      pgtype.Int4        `json:"artifact_bytes"`
 	Runtime            string             `json:"runtime"`
+	RunnerID           pgtype.UUID        `json:"runner_id"`
 }
 
 type DeploymentStageEvent struct {

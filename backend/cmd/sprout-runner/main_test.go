@@ -25,7 +25,7 @@ func tokenFile(t *testing.T, content string, mode os.FileMode) string {
 	return path
 }
 
-func check(address, path string) (code int, stdout, stderr string) {
+func runCheck(address, path string) (code int, stdout, stderr string) {
 	env := map[string]string{"SPROUT_API_URL": address, "SPROUT_RUNNER_TOKEN_FILE": path}
 	var out, errs bytes.Buffer
 	code = run(context.Background(), []string{"check"}, func(key string) string { return env[key] }, &out, &errs)
@@ -61,7 +61,7 @@ func TestCheck(t *testing.T) {
 		// Sprout being unwell is worth retrying; a refused token is not.
 		"unavailable": {answer(503, `{"error":{"code":"runner_lookup_unavailable","message":"x"}}`), 1, "cannot confirm"},
 	} {
-		code, stdout, stderr := check(tc.server.URL, path)
+		code, stdout, stderr := runCheck(tc.server.URL, path)
 		if code != tc.code || !strings.Contains(stdout+stderr, tc.want) {
 			t.Errorf("%s: code %d, %q %q", name, code, stdout, stderr)
 		}
@@ -83,7 +83,7 @@ func TestBadConfigurationNeverReachesTheNetwork(t *testing.T) {
 		"a person's":      {server.URL, tokenFile(t, "sprout_pat_"+strings.Repeat("a", 52), 0o600), "does not hold a runner token"},
 		"plain http away": {"http://sprout.example", private, "plain http"},
 	} {
-		code, stdout, stderr := check(tc.address, tc.path)
+		code, stdout, stderr := runCheck(tc.address, tc.path)
 		if code != 2 || !strings.Contains(stderr, tc.want) || strings.Contains(stdout+stderr, strings.Repeat("a", 52)) {
 			t.Errorf("%s: code %d, %q", name, code, stderr)
 		}

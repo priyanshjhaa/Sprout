@@ -2,6 +2,18 @@
 
 Files for the machine that builds and runs untrusted apps (the "runner"). It must not be the machine that holds Sprout's database and secrets. See `deployment-strategy.md` for why.
 
+## `sprout-runner`
+
+The program that asks Sprout for builds. It needs Docker, the two pinned build images, and outgoing HTTPS; nothing connects *to* it.
+
+Create its token on the machine that holds the database (`sprout-admin runner add <name>`), and store it here in a file only the runner's user can read (`chmod 600`). Then:
+
+```bash
+SPROUT_API_URL=https://sprout.example SPROUT_RUNNER_TOKEN_FILE=/etc/sprout/runner-token SPROUT_PACKAGE_CACHE_DIR=/var/cache/sprout/packages sprout-runner work
+```
+
+It uses gVisor unless told otherwise. Exit code 2 means retrying cannot help (bad settings, or a refused token); 1 means try again later. Run one per Docker host: at startup it removes build containers left by an earlier run.
+
 ## gVisor
 
 Install `runsc` from gVisor's apt repository (https://gvisor.dev/docs/user_guide/install/), then register it with Docker:

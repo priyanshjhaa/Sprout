@@ -52,6 +52,8 @@ type Apps struct {
 // container runtime for builds and apps: runc (the default) or runsc, gVisor.
 // SPROUT_APP_NETWORK is open (the default) or web-only, which expects the
 // host's firewall (deploy/runner/sprout-egress) and checks it at startup.
+// SPROUT_BUILDER is local (the default: builds run here) or runner, which
+// hands every build to a sprout-runner; finished apps still run here.
 type LocalBuilds struct {
 	Enabled               bool
 	SourceDirectory       string
@@ -59,6 +61,7 @@ type LocalBuilds struct {
 	PackageCacheDirectory string
 	ContainerRuntime      string
 	AppNetwork            string
+	UseRunner             bool
 }
 
 type LookupEnv func(key string) (string, bool)
@@ -164,6 +167,14 @@ func loadLocalBuilds(lookupEnv LookupEnv, address string) (LocalBuilds, error) {
 		builds.AppNetwork = "web-only"
 	default:
 		return LocalBuilds{}, fmt.Errorf("SPROUT_APP_NETWORK must be open or web-only")
+	}
+	builder, _ := lookupEnv("SPROUT_BUILDER")
+	switch strings.TrimSpace(builder) {
+	case "", "local":
+	case "runner":
+		builds.UseRunner = true
+	default:
+		return LocalBuilds{}, fmt.Errorf("SPROUT_BUILDER must be local or runner")
 	}
 	return builds, nil
 }
