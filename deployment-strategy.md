@@ -44,7 +44,7 @@ Sprout is the **control plane**: API, permissions, lifecycle, routing. Applicati
 - **First production host: a rented VPS that runs apps under gVisor** (chosen over a Fly vs Cloud Run trial, 2026-11-30). It reuses the Docker driver, costs a fixed amount for many sleeping apps, and teaches the most. The shape:
   - **Two boxes.** One holds the API, Postgres and secrets. The other, the *runner*, builds and runs untrusted code. A break-in on the runner reaches apps, not users' data.
   - **gVisor on every container** (`SPROUT_CONTAINER_RUNTIME=runsc`), so apps never share the host kernel directly. Done and measured: see `docs/gvisor-learning.md`.
-  - **The runner phones home.** A small `sprout-runner` asks the API for work over HTTPS with a narrow token. Nothing on the runner listens for commands, and Docker's API is never exposed.
+  - **The runner phones home.** A small `sprout-runner` asks the API for work over HTTPS with a narrow token. Nothing on the runner listens for commands, and Docker's API is never exposed. Runners are created only with `sprout-admin` at head office, never over HTTP. Identity is done: see `docs/runner-identity-learning.md`. Builds and running apps have not moved yet.
   - **Network house rules on the runner:** apps may reach only web ports (80, 443) and two DNS resolvers. Email ports, SSH, private and metadata addresses, and the host itself are rejected. Done, and checked at startup with `SPROUT_APP_NETWORK=web-only`: see `docs/network-rules-learning.md` and `deploy/runner/`. Rate limits and a takedown switch are still to come.
   - **Fly Machines stay the fallback** if abuse handling or server upkeep outgrow one person. The runtime driver boundary makes that a driver swap.
 
