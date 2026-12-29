@@ -114,3 +114,7 @@ SELECT id FROM deployments WHERE status IN ('queued', 'building') AND NOT simula
 -- source. Only a deployment that is still building may change it.
 -- name: SetDeploymentRuntime :execrows
 UPDATE deployments SET runtime = $2 WHERE id = $1 AND status = 'building';
+
+-- Which runner was given the build, kept so a bad runner's work can be traced.
+-- name: AssignDeploymentRunner :execrows
+UPDATE deployments SET runner_id = $2 WHERE id = $1 AND status = 'building' AND NOT simulated;

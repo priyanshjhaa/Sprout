@@ -17,6 +17,7 @@ import (
 	"io/fs"
 	"os/exec"
 	"path"
+	"strings"
 	"time"
 
 	"github.com/priyanshjhaa/Sprout/backend/internal/sandbox"
@@ -40,6 +41,8 @@ type ExitError struct{ Code int }
 
 func (e *ExitError) Error() string { return "build script failed" }
 
+const namePrefix = "sprout-local-build-"
+
 // Box is one kind of build container.
 type Box struct {
 	Image   string
@@ -55,7 +58,7 @@ func (b Box) Run(ctx context.Context, input io.Reader, script string, limit int)
 	if _, err = rand.Read(random[:]); err != nil {
 		return nil, ErrDocker
 	}
-	name := "sprout-local-build-" + hex.EncodeToString(random[:])
+	name := namePrefix + hex.EncodeToString(random[:])
 	commandCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	bounded := &boundedOutput{limit: limit, cancel: stop}
@@ -118,6 +121,25 @@ func (b Box) args(name, script string) []string {
 		args = append(args, "--env", setting)
 	}
 	return append(args, b.Image, "sh", "-c", script)
+}
+
+// Sweep removes every build container on this Docker host. A process that was
+// killed mid-build could not remove its own, and a script that never ends would
+// keep running. Call it at startup, before this process builds anything, and
+// only where no other process builds.
+func Sweep(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	listed, err := exec.CommandContext(ctx, "docker", "ps", "--all", "--quiet", "--no-trunc", "--filter", "name=^/?"+namePrefix).Output()
+	if err != nil {
+		return ErrDocker
+	}
+	for _, id := range strings.Fields(string(listed)) {
+		if exec.CommandContext(ctx, "docker", "container", "rm", "--force", "--", id).Run() != nil {
+			return ErrCleanup
+		}
+	}
+	return nil
 }
 
 type boundedOutput struct {

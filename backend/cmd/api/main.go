@@ -17,6 +17,7 @@ import (
 	"github.com/priyanshjhaa/Sprout/backend/internal/artifact"
 	"github.com/priyanshjhaa/Sprout/backend/internal/build"
 	"github.com/priyanshjhaa/Sprout/backend/internal/buildjob"
+	"github.com/priyanshjhaa/Sprout/backend/internal/buildqueue"
 	"github.com/priyanshjhaa/Sprout/backend/internal/config"
 	"github.com/priyanshjhaa/Sprout/backend/internal/database"
 	"github.com/priyanshjhaa/Sprout/backend/internal/database/dbgen"
@@ -75,6 +76,7 @@ func realMain() int {
 	var appsServer *http.Server
 	var appURL func(workspaceSlug, applicationSlug string) string
 	var kickRuntime func()
+	var runnerBuilds httpapi.RunnerBuilds // nil unless builds go to a runner
 	if builds := appConfig.LocalBuilds; builds.Enabled {
 		if sources, err = artifact.Open(builds.SourceDirectory); err != nil {
 			logger.Error("SPROUT_SOURCE_DIR must be an existing private (0700) directory")
@@ -94,12 +96,19 @@ func realMain() int {
 			return 1
 		}
 		logger.Info("container runtime", "runtime", builds.ContainerRuntime)
-		builder, err := build.NewDocker(builds.PackageCacheDirectory, builds.ContainerRuntime)
-		if err != nil {
-			logger.Error("SPROUT_PACKAGE_CACHE_DIR must be an absolute directory private to this user (0700)", "error", err.Error())
-			return 1
+		// Builds happen here, or are handed to a runner on another machine.
+		var builder buildjob.Builder
+		if builds.UseRunner {
+			queue := buildqueue.New(deploymentRepository)
+			builder, runnerBuilds = queue, queue
+			logger.Info("builds wait for a sprout-runner")
+		} else {
+			if builder, err = build.NewDocker(builds.PackageCacheDirectory, builds.ContainerRuntime); err != nil {
+				logger.Error("SPROUT_PACKAGE_CACHE_DIR must be an absolute directory private to this user (0700)", "error", err.Error())
+				return 1
+			}
+			logger.Warn("local builds enabled: uploaded code is built in Docker on this machine")
 		}
-		logger.Warn("local builds enabled: uploaded code is built in Docker on this machine")
 		// The worker lock is held and interrupted jobs are recovered, so nothing
 		// in flight can own a stored file: reclaim what a crash left behind.
 		sweepCtx, sweepCancel := context.WithTimeout(ctx, 30*time.Second)
@@ -217,7 +226,7 @@ func realMain() int {
 		}
 	})
 
-	httpapi.RegisterRunnerRoutes(router, runnerpkg.NewService(runnerpkg.NewSQLRepository(queries)), logger)
+	httpapi.RegisterRunnerRoutes(router, runnerpkg.NewService(runnerpkg.NewSQLRepository(queries)), runnerBuilds, logger, ctx)
 
 	return run(ctx, appConfig, logger, router, appsServer)
 }

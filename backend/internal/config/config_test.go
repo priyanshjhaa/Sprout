@@ -224,6 +224,14 @@ func TestLocalBuilds(t *testing.T) {
 	if sandboxed, err := Load(lookup(gvisor)); err != nil || sandboxed.LocalBuilds.ContainerRuntime != "runsc" {
 		t.Fatalf("gVisor: %+v %v", sandboxed.LocalBuilds, err)
 	}
+	if on.LocalBuilds.UseRunner {
+		t.Fatal("builds go to a runner without being asked to")
+	}
+	remote := with(enabled)
+	remote["SPROUT_BUILDER"] = "runner"
+	if handed, err := Load(lookup(remote)); err != nil || !handed.LocalBuilds.UseRunner {
+		t.Fatalf("runner builds: %+v %v", handed.LocalBuilds, err)
+	}
 	custom, err := Load(lookup(with(map[string]string{"SPROUT_ENABLE_LOCAL_BUILDS": "1", "SPROUT_SOURCE_DIR": "/private/tmp/sprout-sources", "SPROUT_ARTIFACT_DIR": "/private/tmp/sprout-artifacts", "SPROUT_PACKAGE_CACHE_DIR": "/private/tmp/npm"})))
 	if err != nil || custom.LocalBuilds.PackageCacheDirectory != "/private/tmp/npm" {
 		t.Fatalf("custom package cache: %+v %v", custom.LocalBuilds, err)
@@ -238,6 +246,7 @@ func TestLocalBuilds(t *testing.T) {
 		"package cache shared":   {"SPROUT_PACKAGE_CACHE_DIR": "/private/tmp/sprout-artifacts"},
 		"unknown runtime":        {"SPROUT_CONTAINER_RUNTIME": "kata"},
 		"unknown network":        {"SPROUT_APP_NETWORK": "closed"},
+		"unknown builder":        {"SPROUT_BUILDER": "elsewhere"},
 	} {
 		values := with(enabled)
 		for key, value := range extra {

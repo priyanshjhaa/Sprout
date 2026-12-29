@@ -212,6 +212,8 @@ export const deployments = pgTable(
     applicationId: uuid("application_id").notNull().references(() => applications.id, { onDelete: "cascade" }),
     sourceConnectionId: uuid("source_connection_id").references(() => sourceConnections.id, { onDelete: "set null" }),
     triggeredBy: uuid("triggered_by").references(() => users.id, { onDelete: "set null" }),
+    // The runner this build was handed to; null when the API built it itself.
+    runnerId: uuid("runner_id").references(() => runners.id, { onDelete: "set null" }),
     status: deploymentStatus("status").default("queued").notNull(),
     simulated: boolean("simulated").default(false).notNull(),
     branch: varchar("branch", { length: 255 }),

@@ -1,6 +1,6 @@
 // sprout-runner runs on the machine that builds and runs untrusted
 // applications. It always calls the Sprout API and never listens for
-// commands. So far it can only prove who it is; asking for work comes next.
+// commands. So far it builds; running the finished apps comes next.
 // It must stay free of the database: a test checks what it links.
 package main
 
@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"strings"
@@ -16,6 +17,9 @@ import (
 	"time"
 
 	"github.com/priyanshjhaa/Sprout/backend/internal/apiclient"
+	"github.com/priyanshjhaa/Sprout/backend/internal/build"
+	"github.com/priyanshjhaa/Sprout/backend/internal/buildbox"
+	"github.com/priyanshjhaa/Sprout/backend/internal/sandbox"
 	"github.com/priyanshjhaa/Sprout/backend/internal/secret"
 )
 
@@ -31,10 +35,17 @@ const usage = `sprout-runner builds and runs applications for a Sprout installat
 
 Usage:
   sprout-runner check   confirm that Sprout recognises this runner
+  sprout-runner work    ask Sprout for builds and do them until stopped
 
 Environment:
   SPROUT_API_URL             Sprout's API address (https, or http on this machine)
   SPROUT_RUNNER_TOKEN_FILE   file holding this runner's token, readable only by its owner
+
+For work only:
+  SPROUT_PACKAGE_CACHE_DIR   private (0700) directory for downloaded packages
+  SPROUT_CONTAINER_RUNTIME   runsc (gVisor, the default) or runc; runc shares the
+                             machine's kernel with strangers' code, so only use it
+                             for practice
 `
 
 func main() {
@@ -46,7 +57,7 @@ func main() {
 // Exit codes: 0 success, 1 Sprout could not be asked (worth retrying), 2 a
 // mistake that retrying cannot fix: usage, configuration or a refused token.
 func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
-	if len(args) != 1 || args[0] != "check" {
+	if len(args) != 1 || (args[0] != "check" && args[0] != "work") {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
@@ -55,11 +66,18 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		fmt.Fprintln(stderr, "sprout-runner:", err)
 		return 2
 	}
+	if args[0] == "work" {
+		return work(ctx, client, getenv, stderr)
+	}
+	return check(ctx, client, stdout, stderr)
+}
+
+func check(ctx context.Context, client *apiclient.Client, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	self, err := client.RunnerSelf(ctx)
-	if apiclient.HasCode(err, "runner_unauthenticated") {
-		fmt.Fprintln(stderr, "sprout-runner: Sprout refused this runner's token: it is wrong or was revoked")
+	if refused(err) {
+		fmt.Fprintln(stderr, "sprout-runner:", errRefused)
 		return 2
 	}
 	if err != nil {
@@ -67,6 +85,42 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		return 1
 	}
 	fmt.Fprintf(stdout, "Sprout recognises this runner as %s (%s)\n", self.Name, self.ID)
+	return 0
+}
+
+func work(ctx context.Context, client *apiclient.Client, getenv func(string) string, stderr io.Writer) int {
+	// Unlike the API on a developer's machine, a runner defaults to gVisor:
+	// forgetting the setting must not quietly remove the wall.
+	runtime := getenv("SPROUT_CONTAINER_RUNTIME")
+	if runtime == "" {
+		runtime = sandbox.GVisor
+	}
+	runtime, err := sandbox.Parse(runtime)
+	if err != nil {
+		fmt.Fprintln(stderr, "sprout-runner: SPROUT_CONTAINER_RUNTIME must be runsc or runc")
+		return 2
+	}
+	builder, err := build.NewDocker(getenv("SPROUT_PACKAGE_CACHE_DIR"), runtime)
+	if err != nil {
+		fmt.Fprintln(stderr, "sprout-runner: SPROUT_PACKAGE_CACHE_DIR:", err)
+		return 2
+	}
+	if err := sandbox.Require(ctx, runtime); err != nil {
+		fmt.Fprintf(stderr, "sprout-runner: Docker is not running here, or does not offer %s\n", runtime)
+		return 1
+	}
+	if err := buildbox.Sweep(ctx); err != nil {
+		fmt.Fprintln(stderr, "sprout-runner: cannot remove build containers left by an earlier run")
+		return 1
+	}
+	logger := slog.New(slog.NewJSONHandler(stderr, nil))
+	logger.Info("asking for builds", "runtime", runtime, "at_once", buildsAtOnce)
+	worker := &worker{client: client, builder: builder, logger: logger, heartbeat: heartbeatEvery, pause: time.Second}
+	if err := worker.run(ctx); err != nil {
+		fmt.Fprintln(stderr, "sprout-runner:", err)
+		return 2
+	}
+	logger.Info("stopped")
 	return 0
 }
 

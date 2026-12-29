@@ -50,7 +50,7 @@ func bothDoors(runners RunnerAuthenticator) http.Handler {
 		api.Use(AuthenticationMiddleware(resolver, stubUserTokens{}, discardLogger()))
 		api.Get("/me", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	})
-	RegisterRunnerRoutes(router, runners, discardLogger())
+	RegisterRunnerRoutes(router, runners, nil, discardLogger(), context.Background())
 	return router
 }
 
