@@ -89,6 +89,31 @@ export const apiTokens = pgTable(
   ],
 );
 
+// Runners are the machines that build and run untrusted applications. They belong
+// to whoever operates Sprout, not to a workspace, so no user owns one and only
+// the sprout-admin command creates them. Like an access token, a runner's token
+// is stored only as a hash. It has no expiry, because an unnoticed one would take
+// every application down; it works until the runner is revoked. Revoked rows stay,
+// so past work can still be traced to the machine that did it.
+export const runners = pgTable(
+  "runners",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    name: varchar("name", { length: 63 }).notNull(),
+    tokenHash: varchar("token_hash", { length: 64 }).notNull(),
+    hint: varchar("hint", { length: 4 }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("runners_token_hash_unique").on(table.tokenHash),
+    uniqueIndex("runners_active_name_unique").on(table.name).where(sql`${table.revokedAt} is null`),
+    check("runners_token_hash_format", sql`${table.tokenHash} ~ '^[0-9a-f]{64}$'`),
+    check("runners_name_format", sql`${table.name} ~ '^[a-z0-9]+(-[a-z0-9]+)*$'`),
+  ],
+);
+
 export const workspaces = pgTable(
   "workspaces",
   {

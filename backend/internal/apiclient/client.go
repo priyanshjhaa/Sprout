@@ -99,6 +99,20 @@ func New(baseURL, token, userAgent string) (*Client, error) {
 	}, nil
 }
 
+// Runner is how the API names the runner a runner token belongs to.
+type Runner struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// RunnerSelf resolves a runner token. The runner API answers only runner
+// tokens, so a client made with a personal access token gets a 401 here.
+func (c *Client) RunnerSelf(ctx context.Context) (Runner, error) {
+	var self Runner
+	err := c.do(ctx, http.MethodGet, "/runner/v1/self", nil, "", http.StatusOK, &self)
+	return self, err
+}
+
 type Workspace struct {
 	ID   string `json:"id"`
 	Slug string `json:"slug"`
