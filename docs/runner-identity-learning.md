@@ -120,7 +120,7 @@ Run the check again after revoking: the same token is refused. Delete `runner-to
 
 ## Known gaps
 
-- The runner can't do anything yet. Asking for build jobs is the next step.
+- At this step the runner can't do anything yet. Builds came next: see [Builds on the runner](runner-builds-learning.md).
 - So far both programs have only run on one machine. The two-machine test comes in step four.
 - No automatic token rotation, and no rate limiting on failed attempts.
 
