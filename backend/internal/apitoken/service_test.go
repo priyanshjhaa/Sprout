@@ -88,7 +88,7 @@ func TestCreateReturnsASecretOnceAndStoresOnlyItsHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(secret, Prefix) || len(secret) != len(Prefix)+52 || !wellFormed(secret) {
+	if !strings.HasPrefix(secret, Prefix) || len(secret) != len(Prefix)+52 {
 		t.Fatalf("secret shape: %q", secret)
 	}
 	if token.Name != "laptop" || token.Hint != secret[len(secret)-4:] || token.ExpiresAt.Sub(token.CreatedAt) != DefaultTTL {

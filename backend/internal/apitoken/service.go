@@ -7,15 +7,14 @@ package apitoken
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base32"
-	"encoding/hex"
 	"errors"
 	"io"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/priyanshjhaa/Sprout/backend/internal/secret"
 )
 
 const (
@@ -29,8 +28,6 @@ const (
 	// MaxActive bounds how many unrevoked, unexpired tokens one user may hold.
 	MaxActive = 20
 	maxName   = 80
-
-	secretBytes = 32 // 256 random bits
 )
 
 var (
@@ -92,15 +89,15 @@ func (s *Service) Create(ctx context.Context, userID, name string, ttl time.Dura
 	if active >= MaxActive {
 		return Token{}, "", ErrLimit
 	}
-	secret, err := s.newSecret()
+	value, err := secret.New(s.random, Prefix)
 	if err != nil {
 		return Token{}, "", err
 	}
-	token, err := s.repository.Insert(ctx, userID, name, hash(secret), secret[len(secret)-4:], s.now().Add(ttl))
+	token, err := s.repository.Insert(ctx, userID, name, secret.Hash(value), secret.Hint(value), s.now().Add(ttl))
 	if err != nil {
 		return Token{}, "", err
 	}
-	return token, secret, nil
+	return token, value, nil
 }
 
 func (s *Service) List(ctx context.Context, userID string) ([]Token, error) {
@@ -121,10 +118,10 @@ func (s *Service) Revoke(ctx context.Context, userID, id string) error {
 // Authenticate returns the user a presented secret belongs to. Anything that is
 // not shaped like a Sprout token is rejected without touching the database.
 func (s *Service) Authenticate(ctx context.Context, presented string) (string, error) {
-	if !wellFormed(presented) {
+	if !secret.WellFormed(Prefix, presented) {
 		return "", ErrUnauthenticated
 	}
-	tokenID, userID, err := s.repository.FindByHash(ctx, hash(presented))
+	tokenID, userID, err := s.repository.FindByHash(ctx, secret.Hash(presented))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return "", ErrUnauthenticated
@@ -139,32 +136,3 @@ func (s *Service) Authenticate(ctx context.Context, presented string) (string, e
 // IsToken reports whether a bearer credential is a Sprout token (as opposed to
 // a browser session), by its prefix alone.
 func IsToken(credential string) bool { return strings.HasPrefix(credential, Prefix) }
-
-var encoding = base32.StdEncoding.WithPadding(base32.NoPadding)
-
-func (s *Service) newSecret() (string, error) {
-	raw := make([]byte, secretBytes)
-	if _, err := io.ReadFull(s.random, raw); err != nil {
-		return "", err
-	}
-	return Prefix + strings.ToLower(encoding.EncodeToString(raw)), nil
-}
-
-// 32 bytes encode to 52 base32 characters.
-func wellFormed(secret string) bool {
-	body, ok := strings.CutPrefix(secret, Prefix)
-	if !ok || len(body) != encoding.EncodedLen(secretBytes) {
-		return false
-	}
-	for _, r := range body {
-		if !(r >= 'a' && r <= 'z' || r >= '2' && r <= '7') {
-			return false
-		}
-	}
-	return true
-}
-
-func hash(secret string) string {
-	sum := sha256.Sum256([]byte(secret))
-	return hex.EncodeToString(sum[:])
-}
