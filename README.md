@@ -230,7 +230,7 @@ The next implementation phases are intentionally incremental:
 3. ~~CLI `sprout deploy` and the MCP `deploy` tool~~ (done): log in with an access token, then deploy a folder from the terminal, or let a coding agent deploy a folder of its project or a public GitHub repository at a commit.
 4. ~~`npm` installs~~ (done): apps may use packages from the public npm registry, fetched and checked by Sprout and installed in the offline build. A Node project without a `start` script, such as a Vite site, is built and served as a website.
 5. ~~Python apps~~ (done): a hashed `requirements.txt` and a `Procfile`; Sprout fetches and checks the wheels from PyPI and installs them in the same offline build. Flask, FastAPI and similar apps work.
-6. Production on a rented VPS: gVisor for every container (done), web-only network rules (done), then a phone-home runner (it has an identity and can do the builds; next it takes over running apps), and separate boxes for Sprout and for apps.
+6. Production on a rented VPS: gVisor for every container (done), web-only network rules (done), a phone-home runner that builds and runs the apps (done), and then separate boxes for Sprout and for apps.
 7. Later: private apps, private repositories, Postgres, encrypted secrets, artifact retention.
 
 The full reasoning is in the [deployment strategy](./deployment-strategy.md).
@@ -256,6 +256,7 @@ Sprout should remain deployable on a deliberately small initial architecture—o
 - [Network house rules: apps may only talk to the web](docs/network-rules-learning.md)
 - [Runner identity: a second door with its own key](docs/runner-identity-learning.md)
 - [Builds on the runner: a kitchen in another building](docs/runner-builds-learning.md)
+- [Apps on the runner: a wish list on the kitchen wall](docs/runner-apps-learning.md)
 - [Node.js application build contract](docs/node-build-contract.md)
 - [Database design](docs/database-design.md)
 - [Local PostgreSQL setup](docs/local-postgres.md)
