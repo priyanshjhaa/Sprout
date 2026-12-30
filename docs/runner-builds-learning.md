@@ -4,6 +4,8 @@ Step two of four towards the two-machine Sprout. Until now, a deployment's build
 
 The finished app still *runs* beside the API. That moves in step three.
 
+> **Since step three** ([apps on the runner](runner-apps-learning.md)), some names here have changed. `SPROUT_BUILDER` is `SPROUT_RUN_ON`, `internal/buildqueue` is `internal/jobqueue`, `/builds/…` is `/jobs/…`, and `build_gone` is `job_gone`. The ideas are the same.
+
 Commits:
 - `refactor: separate building a release from deploying it`
 - `feat: hand builds to a runner on another machine`
@@ -104,17 +106,7 @@ So head office treats the release as untrusted. It caps the size, unpacks server
 
 ## Try it
 
-Start the API as usual with one extra setting, `SPROUT_BUILDER=runner`. Then from `backend/`, with `DATABASE_URL` set:
-
-```bash
-(umask 077; go run ./cmd/sprout-admin runner add my-mac > runner-token)
-```
-
-```bash
-SPROUT_API_URL=http://127.0.0.1:8080 SPROUT_RUNNER_TOKEN_FILE=runner-token SPROUT_PACKAGE_CACHE_DIR="$HOME/.sprout-local/packages" SPROUT_CONTAINER_RUNTIME=runc go run ./cmd/sprout-runner work
-```
-
-`runc` is for practice on a Mac without gVisor. Deploy something, and watch the runner's log. Then stop the runner with Ctrl-C in the middle of a build.
+The commands are in [the next lesson](runner-apps-learning.md#try-it), because the runner now does both jobs.
 
 ## Verification
 

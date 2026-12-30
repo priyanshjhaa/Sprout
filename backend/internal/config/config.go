@@ -52,8 +52,9 @@ type Apps struct {
 // container runtime for builds and apps: runc (the default) or runsc, gVisor.
 // SPROUT_APP_NETWORK is open (the default) or web-only, which expects the
 // host's firewall (deploy/runner/sprout-egress) and checks it at startup.
-// SPROUT_BUILDER is local (the default: builds run here) or runner, which
-// hands every build to a sprout-runner; finished apps still run here.
+// SPROUT_RUN_ON is local (the default: builds and apps run here) or runner:
+// sprout-runner does both elsewhere, and the API never touches Docker. The
+// container settings above then belong to the runner.
 type LocalBuilds struct {
 	Enabled               bool
 	SourceDirectory       string
@@ -99,7 +100,7 @@ func Load(lookupEnv LookupEnv) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	apps, err := loadApps(lookupEnv)
+	apps, err := LoadApps(lookupEnv)
 	if err != nil {
 		return Config{}, err
 	}
@@ -168,20 +169,25 @@ func loadLocalBuilds(lookupEnv LookupEnv, address string) (LocalBuilds, error) {
 	default:
 		return LocalBuilds{}, fmt.Errorf("SPROUT_APP_NETWORK must be open or web-only")
 	}
-	builder, _ := lookupEnv("SPROUT_BUILDER")
-	switch strings.TrimSpace(builder) {
+	// Ignoring the old name would quietly bring strangers' code back here.
+	if _, exists := lookupEnv("SPROUT_BUILDER"); exists {
+		return LocalBuilds{}, fmt.Errorf("SPROUT_BUILDER is now SPROUT_RUN_ON, which moves builds and apps")
+	}
+	runOn, _ := lookupEnv("SPROUT_RUN_ON")
+	switch strings.TrimSpace(runOn) {
 	case "", "local":
 	case "runner":
 		builds.UseRunner = true
 	default:
-		return LocalBuilds{}, fmt.Errorf("SPROUT_BUILDER must be local or runner")
+		return LocalBuilds{}, fmt.Errorf("SPROUT_RUN_ON must be local or runner")
 	}
 	return builds, nil
 }
 
 var domainLabel = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
-func loadApps(lookupEnv LookupEnv) (Apps, error) {
+// LoadApps reads where applications are served. sprout-runner uses it too.
+func LoadApps(lookupEnv LookupEnv) (Apps, error) {
 	apps := Apps{Address: DefaultAppsAddress, Domain: DefaultAppsDomain}
 	if value, exists := lookupEnv("SPROUT_APPS_ADDRESS"); exists {
 		apps.Address = strings.TrimSpace(value)

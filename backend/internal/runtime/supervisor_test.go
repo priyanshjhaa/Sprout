@@ -55,8 +55,13 @@ func (d *scriptedDriver) Endpoint(context.Context, Release) (string, error) {
 	}
 	return "", ErrNotRunning
 }
-func (d *scriptedDriver) Stop(context.Context, Release) error    { return nil }
-func (d *scriptedDriver) Destroy(context.Context, Release) error { return nil }
+func (d *scriptedDriver) Stop(context.Context, Release) error { return nil }
+func (d *scriptedDriver) Destroy(_ context.Context, r Release) error {
+	d.mu.Lock()
+	delete(d.prepared, r)
+	d.mu.Unlock()
+	return nil
+}
 func (d *scriptedDriver) List(context.Context) (Inventory, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -183,6 +188,22 @@ func TestEnsureEnforcesCapacityAndReportsFailures(t *testing.T) {
 	missing := newSupervisor(t, newScripted("127.0.0.1:1"), staticArtifacts{err: artifact.ErrMissing}, 2)
 	if _, err := missing.Ensure(context.Background(), testRoute); !errors.Is(err, ErrStart) {
 		t.Fatalf("missing artifact err = %v", err)
+	}
+}
+
+// Files found on disk may be a half-finished copy left by a crash. If an app
+// cannot start from them, the next visit must unpack them again.
+func TestEnsureUnpacksAgainWhenFilesItFoundDoNotStart(t *testing.T) {
+	driver := newScripted(healthyServer(t))
+	driver.prepared[testRelease] = true
+	driver.startErr = ErrStart
+	s := newSupervisor(t, driver, staticArtifacts{}, 2)
+	if _, err := s.Ensure(context.Background(), testRoute); !errors.Is(err, ErrStart) || driver.prepares.Load() != 0 {
+		t.Fatalf("first start: %v prepares=%d", err, driver.prepares.Load())
+	}
+	driver.startErr = nil
+	if _, err := s.Ensure(context.Background(), testRoute); err != nil || driver.prepares.Load() != 1 {
+		t.Fatalf("second start: %v prepares=%d, want the files unpacked afresh", err, driver.prepares.Load())
 	}
 }
 

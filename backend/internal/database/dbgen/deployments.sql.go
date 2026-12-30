@@ -241,6 +241,25 @@ func (q *Queries) GetDeployment(ctx context.Context, arg GetDeploymentParams) (D
 	return i, err
 }
 
+const getLiveArtifact = `-- name: GetLiveArtifact :one
+SELECT artifact_id, artifact_sha256, artifact_bytes FROM deployments
+WHERE artifact_id = $1 AND status = 'live'
+`
+
+type GetLiveArtifactRow struct {
+	ArtifactID     pgtype.Text `json:"artifact_id"`
+	ArtifactSha256 pgtype.Text `json:"artifact_sha256"`
+	ArtifactBytes  pgtype.Int4 `json:"artifact_bytes"`
+}
+
+// A runner may download a release only while it is live.
+func (q *Queries) GetLiveArtifact(ctx context.Context, artifactID pgtype.Text) (GetLiveArtifactRow, error) {
+	row := q.db.QueryRow(ctx, getLiveArtifact, artifactID)
+	var i GetLiveArtifactRow
+	err := row.Scan(&i.ArtifactID, &i.ArtifactSha256, &i.ArtifactBytes)
+	return i, err
+}
+
 const getLiveRelease = `-- name: GetLiveRelease :one
 SELECT a.id AS application_id, a.lifecycle, d.id AS deployment_id,
  d.artifact_id, d.artifact_sha256, d.artifact_bytes, d.runtime
@@ -488,6 +507,60 @@ func (q *Queries) ListReferencedArtifacts(ctx context.Context) ([]string, error)
 			return nil, err
 		}
 		items = append(items, artifact_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWishes = `-- name: ListWishes :many
+SELECT w.slug AS workspace_slug, a.slug AS application_slug, a.id AS application_id, a.lifecycle,
+ d.id AS deployment_id, d.runtime, d.artifact_id, d.artifact_sha256, d.artifact_bytes
+FROM deployments d
+JOIN applications a ON a.id = d.application_id
+JOIN workspaces w ON w.id = a.workspace_id
+WHERE d.status = 'live' AND d.artifact_id IS NOT NULL
+ORDER BY d.id
+`
+
+type ListWishesRow struct {
+	WorkspaceSlug   string               `json:"workspace_slug"`
+	ApplicationSlug string               `json:"application_slug"`
+	ApplicationID   pgtype.UUID          `json:"application_id"`
+	Lifecycle       ApplicationLifecycle `json:"lifecycle"`
+	DeploymentID    pgtype.UUID          `json:"deployment_id"`
+	Runtime         string               `json:"runtime"`
+	ArtifactID      pgtype.Text          `json:"artifact_id"`
+	ArtifactSha256  pgtype.Text          `json:"artifact_sha256"`
+	ArtifactBytes   pgtype.Int4          `json:"artifact_bytes"`
+}
+
+// The runners' wish list: every live release, the address it answers on, and
+// where its files are. Nothing about owners or members.
+func (q *Queries) ListWishes(ctx context.Context) ([]ListWishesRow, error) {
+	rows, err := q.db.Query(ctx, listWishes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListWishesRow{}
+	for rows.Next() {
+		var i ListWishesRow
+		if err := rows.Scan(
+			&i.WorkspaceSlug,
+			&i.ApplicationSlug,
+			&i.ApplicationID,
+			&i.Lifecycle,
+			&i.DeploymentID,
+			&i.Runtime,
+			&i.ArtifactID,
+			&i.ArtifactSha256,
+			&i.ArtifactBytes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

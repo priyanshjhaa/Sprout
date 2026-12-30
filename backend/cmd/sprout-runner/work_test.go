@@ -7,16 +7,22 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/priyanshjhaa/Sprout/backend/internal/apiclient"
 	"github.com/priyanshjhaa/Sprout/backend/internal/build"
-	"github.com/priyanshjhaa/Sprout/backend/internal/buildqueue"
 	"github.com/priyanshjhaa/Sprout/backend/internal/httpapi"
+	"github.com/priyanshjhaa/Sprout/backend/internal/jobqueue"
 	"github.com/priyanshjhaa/Sprout/backend/internal/runner"
+	rt "github.com/priyanshjhaa/Sprout/backend/internal/runtime"
+	"github.com/priyanshjhaa/Sprout/backend/internal/wishlist"
 )
 
 type knownRunner struct{ revoked atomic.Bool }
@@ -38,21 +44,88 @@ func (f buildFunc) Build(ctx context.Context, job build.Job, inspected func(stri
 	return f(ctx, job, inspected)
 }
 
-// office is the API side for real: its routes and its queue. flaky, while
-// positive, makes that many requests fail first.
+// fakeHost is a runtime driver whose apps are all one real test server.
+type fakeHost struct {
+	mu       sync.Mutex
+	endpoint string
+	startErr error
+	files    map[string]bool // by deployment ID
+	running  map[string]bool
+}
+
+func (h *fakeHost) change(change func()) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	change()
+	return nil
+}
+func (h *fakeHost) has(set *map[string]bool, id string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return (*set)[id]
+}
+func (h *fakeHost) Prepare(_ context.Context, r rt.Release, _ []byte) error {
+	return h.change(func() { h.files[r.DeploymentID] = true })
+}
+func (h *fakeHost) Start(_ context.Context, r rt.Release) (rt.Instance, error) {
+	if h.startErr != nil {
+		return rt.Instance{}, h.startErr
+	}
+	return rt.Instance{Release: r, Endpoint: h.endpoint}, h.change(func() { h.running[r.DeploymentID] = true })
+}
+func (h *fakeHost) Endpoint(_ context.Context, r rt.Release) (string, error) {
+	if !h.has(&h.running, r.DeploymentID) {
+		return "", rt.ErrNotRunning
+	}
+	return h.endpoint, nil
+}
+func (h *fakeHost) Stop(_ context.Context, r rt.Release) error {
+	return h.change(func() { delete(h.running, r.DeploymentID) })
+}
+func (h *fakeHost) Destroy(_ context.Context, r rt.Release) error {
+	return h.change(func() { delete(h.running, r.DeploymentID); delete(h.files, r.DeploymentID) })
+}
+func (h *fakeHost) List(context.Context) (rt.Inventory, error) {
+	var inventory rt.Inventory
+	return inventory, h.change(func() {
+		for id := range h.running {
+			inventory.Containers = append(inventory.Containers, rt.Release{ApplicationID: "a1", DeploymentID: id})
+		}
+		for id := range h.files {
+			inventory.Releases = append(inventory.Releases, rt.Release{ApplicationID: "a1", DeploymentID: id})
+		}
+	})
+}
+
+// office is the API side for real: its routes, queue and wish list. flaky,
+// while positive, makes that many requests fail first.
 type office struct {
-	queue   *buildqueue.Queue
+	queue   *jobqueue.Queue
 	runners *knownRunner
 	flaky   atomic.Int32
 	server  *httptest.Server
+
+	mu       sync.Mutex
+	apps     []wishlist.App
+	releases map[string][]byte // by artifact ID
+	feed     *wishlist.Feed
 }
 
 func newOffice(t *testing.T) *office {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	shutdown, stop := context.WithCancel(context.Background())
-	o := &office{queue: buildqueue.New(noRecord{}), runners: &knownRunner{}}
+	o := &office{queue: jobqueue.New(noRecord{}), runners: &knownRunner{}, releases: map[string][]byte{}}
+	o.feed = wishlist.NewFeed(func(context.Context) ([]wishlist.App, error) {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		return slices.Clone(o.apps), nil
+	})
 	router := httpapi.NewRouter(logger, httpapi.AlwaysReady)
-	httpapi.RegisterRunnerRoutes(router, o.runners, o.queue, logger, shutdown)
+	httpapi.RegisterRunnerRoutes(router, o.runners, &httpapi.RunnerWork{Jobs: o.queue, Wishes: o.feed.Next, Release: func(_ context.Context, id string) ([]byte, error) {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		return o.releases[id], nil
+	}}, logger, shutdown)
 	o.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if o.flaky.Add(-1) >= 0 {
 			w.WriteHeader(http.StatusBadGateway)
@@ -60,22 +133,53 @@ func newOffice(t *testing.T) *office {
 		}
 		router.ServeHTTP(w, r)
 	}))
-	t.Cleanup(func() { stop(); o.server.Close() })
+	t.Cleanup(func() { stop(); o.server.CloseClientConnections(); o.server.Close() })
 	return o
 }
 
-// work starts a runner and returns how to stop it and what run returned.
-func (o *office) work(t *testing.T, does buildFunc) (stop func(), ended <-chan error) {
+// wish replaces the list of apps.
+func (o *office) wish(apps ...wishlist.App) {
+	o.mu.Lock()
+	o.apps = apps
+	o.mu.Unlock()
+	o.feed.Changed()
+}
+
+func (o *office) client(t *testing.T) *apiclient.Client {
 	t.Helper()
 	client, err := apiclient.New(o.server.URL, goodToken, userAgent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &worker{client: client, builder: does, logger: slog.New(slog.NewTextHandler(io.Discard, nil)), heartbeat: 20 * time.Millisecond, pause: time.Millisecond}
+	return client
+}
+
+func (o *office) wishes(t *testing.T, directory string) *wishes {
+	client := o.client(t)
+	store := &releaseStore{directory: directory, fetch: func(ctx context.Context, id string) ([]byte, error) {
+		return client.LiveRelease(ctx, id, 1<<20)
+	}}
+	return newWishes(client, store, filepath.Join(directory, "apps.json"), slog.New(slog.NewTextHandler(io.Discard, nil)), time.Millisecond)
+}
+
+func (o *office) worker(t *testing.T, does buildFunc) *worker {
+	wishes := o.wishes(t, t.TempDir())
+	return &worker{client: o.client(t), builder: does, store: wishes.store, wishes: wishes, driver: &fakeHost{files: map[string]bool{}, running: map[string]bool{}},
+		healthy: func(context.Context, string) error { return nil }, logger: wishes.logger, heartbeat: 20 * time.Millisecond, pause: time.Millisecond}
+}
+
+// work starts a runner and returns how to stop it and what run returned.
+func (o *office) work(t *testing.T, does buildFunc) (stop func(), ended <-chan error) {
+	t.Helper()
+	return start(t, o.worker(t, does).run)
+}
+
+func start(t *testing.T, run func(context.Context) error) (stop func(), ended <-chan error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
-	go func() { result <- w.run(ctx) }()
-	t.Cleanup(cancel)
+	done := make(chan struct{})
+	go func() { defer close(done); result <- run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
 	return cancel, result
 }
 
@@ -192,21 +296,32 @@ func TestARevokedRunnerStopsItsBuildAndItself(t *testing.T) {
 }
 
 func TestLeaseTimeMatchesServer(t *testing.T) {
-	if leaseTime != buildqueue.Lease || heartbeatEvery*3 > leaseTime {
-		t.Fatalf("runner assumes %s with a heartbeat every %s, the server uses %s", leaseTime, heartbeatEvery, buildqueue.Lease)
+	if leaseTime != jobqueue.Lease || heartbeatEvery*3 > leaseTime {
+		t.Fatalf("runner assumes %s with a heartbeat every %s, the server uses %s", leaseTime, heartbeatEvery, jobqueue.Lease)
 	}
 }
 
 func TestWorkRefusesBadConfiguration(t *testing.T) {
 	token := tokenFile(t, goodToken, 0o600)
+	private, shared := t.TempDir(), t.TempDir()
+	if err := errors.Join(os.Chmod(private, 0o700), os.Chmod(shared, 0o755)); err != nil {
+		t.Fatal(err)
+	}
 	for name, tc := range map[string]struct{ key, value, want string }{
 		"unknown runtime":  {"SPROUT_CONTAINER_RUNTIME", "docker", "runsc or runc"},
-		"no package cache": {"SPROUT_PACKAGE_CACHE_DIR", "", "SPROUT_PACKAGE_CACHE_DIR"},
+		"unknown network":  {"SPROUT_APP_NETWORK", "closed", "web-only or open"},
+		"no directory":     {"SPROUT_RUNNER_DIR", "", "SPROUT_RUNNER_DIR"},
+		"shared directory": {"SPROUT_RUNNER_DIR", shared, "private"},
 	} {
-		env := map[string]string{"SPROUT_API_URL": "http://127.0.0.1:1", "SPROUT_RUNNER_TOKEN_FILE": token, tc.key: tc.value}
+		env := map[string]string{"SPROUT_API_URL": "http://127.0.0.1:1", "SPROUT_RUNNER_TOKEN_FILE": token, "SPROUT_RUNNER_DIR": private}
+		env[tc.key] = tc.value
 		var out, errs strings.Builder
 		if code := run(t.Context(), []string{"work"}, func(key string) string { return env[key] }, &out, &errs); code != 2 || !strings.Contains(errs.String(), tc.want) {
 			t.Errorf("%s: code %d, %q", name, code, errs.String())
 		}
+	}
+	safe, err := loadSettings(func(key string) string { return map[string]string{"SPROUT_RUNNER_DIR": private}[key] })
+	if err != nil || safe.runtime != "runsc" || safe.network != "web-only" {
+		t.Fatalf("defaults must be the safe ones: %+v, %v", safe, err)
 	}
 }

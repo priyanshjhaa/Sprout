@@ -15,22 +15,18 @@ import (
 	"github.com/priyanshjhaa/Sprout/backend/internal/apitoken"
 	"github.com/priyanshjhaa/Sprout/backend/internal/application"
 	"github.com/priyanshjhaa/Sprout/backend/internal/artifact"
-	"github.com/priyanshjhaa/Sprout/backend/internal/build"
 	"github.com/priyanshjhaa/Sprout/backend/internal/buildjob"
-	"github.com/priyanshjhaa/Sprout/backend/internal/buildqueue"
 	"github.com/priyanshjhaa/Sprout/backend/internal/config"
 	"github.com/priyanshjhaa/Sprout/backend/internal/database"
 	"github.com/priyanshjhaa/Sprout/backend/internal/database/dbgen"
 	"github.com/priyanshjhaa/Sprout/backend/internal/deployment"
 	"github.com/priyanshjhaa/Sprout/backend/internal/httpapi"
 	"github.com/priyanshjhaa/Sprout/backend/internal/identity"
-	"github.com/priyanshjhaa/Sprout/backend/internal/nodeapp"
-	"github.com/priyanshjhaa/Sprout/backend/internal/pythonapp"
+	"github.com/priyanshjhaa/Sprout/backend/internal/jobqueue"
 	runnerpkg "github.com/priyanshjhaa/Sprout/backend/internal/runner"
-	apprt "github.com/priyanshjhaa/Sprout/backend/internal/runtime"
-	"github.com/priyanshjhaa/Sprout/backend/internal/sandbox"
 	"github.com/priyanshjhaa/Sprout/backend/internal/sharing"
 	"github.com/priyanshjhaa/Sprout/backend/internal/team"
+	"github.com/priyanshjhaa/Sprout/backend/internal/wishlist"
 )
 
 const serviceName = "sprout-api"
@@ -76,7 +72,7 @@ func realMain() int {
 	var appsServer *http.Server
 	var appURL func(workspaceSlug, applicationSlug string) string
 	var kickRuntime func()
-	var runnerBuilds httpapi.RunnerBuilds // nil unless builds go to a runner
+	var runnerWork *httpapi.RunnerWork // nil unless runners build and run apps
 	if builds := appConfig.LocalBuilds; builds.Enabled {
 		if sources, err = artifact.Open(builds.SourceDirectory); err != nil {
 			logger.Error("SPROUT_SOURCE_DIR must be an existing private (0700) directory")
@@ -88,27 +84,6 @@ func realMain() int {
 			return 1
 		}
 		defer artifacts.Close()
-		// Every build and app container runs under one named runtime. Check
-		// the Docker host has it now, so a missing gVisor stops startup
-		// instead of failing each build, and never falls back to runc.
-		if err := sandbox.Require(ctx, builds.ContainerRuntime); err != nil {
-			logger.Error("SPROUT_CONTAINER_RUNTIME is not installed on the Docker host", "runtime", builds.ContainerRuntime)
-			return 1
-		}
-		logger.Info("container runtime", "runtime", builds.ContainerRuntime)
-		// Builds happen here, or are handed to a runner on another machine.
-		var builder buildjob.Builder
-		if builds.UseRunner {
-			queue := buildqueue.New(deploymentRepository)
-			builder, runnerBuilds = queue, queue
-			logger.Info("builds wait for a sprout-runner")
-		} else {
-			if builder, err = build.NewDocker(builds.PackageCacheDirectory, builds.ContainerRuntime); err != nil {
-				logger.Error("SPROUT_PACKAGE_CACHE_DIR must be an absolute directory private to this user (0700)", "error", err.Error())
-				return 1
-			}
-			logger.Warn("local builds enabled: uploaded code is built in Docker on this machine")
-		}
 		// The worker lock is held and interrupted jobs are recovered, so nothing
 		// in flight can own a stored file: reclaim what a crash left behind.
 		sweepCtx, sweepCancel := context.WithTimeout(ctx, 30*time.Second)
@@ -123,56 +98,37 @@ func realMain() int {
 			logger.Error("build storage sweep failed")
 			return 1
 		}
-		driver, err := apprt.NewDocker(nodeapp.DefaultImage, pythonapp.DefaultImage)
-		if err != nil {
-			logger.Error("runtime driver configuration invalid")
-			return 1
-		}
-		driver.WithSandbox(builds.ContainerRuntime).WithEgress(builds.AppNetwork)
-		// In web-only mode the host's firewall must already be in force:
-		// prove it from inside the app network before any app can start.
-		if err := driver.CheckEgress(ctx); err != nil {
-			logger.Error("SPROUT_APP_NETWORK=web-only but the host's network rules are not in force; run deploy/runner/sprout-egress apply", "detail", err.Error())
-			return 1
-		}
-		logger.Info("app network", "policy", builds.AppNetwork)
-		// Applications do not survive a restart: remove their containers and any
-		// release files that no live deployment owns. Live ones start on demand.
-		cleanCtx, cleanCancel := context.WithTimeout(ctx, 30*time.Second)
-		live, err := deploymentRepository.LiveDeployments(cleanCtx)
-		if err == nil {
-			var removed int
-			removed, err = apprt.CleanupStale(cleanCtx, driver, live)
-			logger.Info("runtime cleaned", "removed", removed)
-		}
-		cleanCancel()
-		if err != nil {
-			logger.Error("runtime cleanup failed; is Docker running?")
-			return 1
-		}
-		defer func() {
-			stopCtx, stop := context.WithTimeout(context.Background(), 20*time.Second)
-			defer stop()
-			if err := apprt.StopAll(stopCtx, driver); err != nil {
-				logger.Error("running applications could not all be stopped; startup cleanup will remove them")
+		// Strangers' code is built and run on another machine by sprout-runner,
+		// or, for development, here.
+		var jobs *buildjob.Runner
+		if builds.UseRunner {
+			queue := jobqueue.New(deploymentRepository)
+			feed := wishlist.NewFeed(deploymentRepository.Wishes)
+			runnerWork = &httpapi.RunnerWork{Jobs: queue, Wishes: feed.Next, Release: func(ctx context.Context, id string) ([]byte, error) {
+				stored, err := deploymentRepository.LiveArtifact(ctx, id)
+				if err != nil {
+					return nil, err
+				}
+				return artifacts.Load(ctx, stored)
+			}}
+			jobs = buildjob.NewRunner(sources, artifacts, queue, queue, runner, logger)
+			jobs.OnLive(feed.Changed)
+			kickRuntime = feed.Changed
+			logger.Info("builds and apps wait for a sprout-runner")
+		} else {
+			local, err := startLocal(ctx, builds, appConfig.Apps, deploymentRepository, artifacts, logger)
+			if err != nil {
+				logger.Error("builds and apps cannot run on this machine", "error", err.Error())
+				return 1
 			}
-		}()
-		supervisor, err := apprt.NewSupervisor(driver, artifacts, logger, apprt.MaxRunning)
-		if err != nil {
-			logger.Error("runtime supervisor configuration invalid")
-			return 1
+			defer local.apps.Close()
+			jobs = buildjob.NewRunner(sources, artifacts, local.builder, local.host, runner, logger)
+			kickRuntime = local.apps.Kick
+			appsServer = local.apps.Server(appConfig.Apps.Address)
+			logger.Warn("local builds enabled: uploaded code is built and run in Docker on this machine")
 		}
-		defer supervisor.Close() // joins in-flight starts before the containers are stopped
-		proxy, err := apprt.NewProxy(appConfig.Apps.Domain, deploymentRepository.LiveRoute, supervisor, artifacts, logger)
-		if err != nil {
-			logger.Error("application proxy configuration invalid")
-			return 1
-		}
-		supervisor.StartReconciler(deploymentRepository.RuntimeDesired, apprt.DefaultReconcileInterval, apprt.DefaultIdleTimeout)
-		kickRuntime = supervisor.Kick
-		appsServer = proxy.NewServer(appConfig.Apps.Address)
 		appURL = appConfig.Apps.URL
-		runner = buildjob.NewRunner(sources, artifacts, builder, driver, buildjob.DefaultHealthCheck, runner, logger)
+		runner = jobs
 		// Downloading packages, installing, building and starting can all take
 		// a while on a first build; later builds reuse the package cache.
 		jobTimeout = 6 * time.Minute
@@ -226,7 +182,7 @@ func realMain() int {
 		}
 	})
 
-	httpapi.RegisterRunnerRoutes(router, runnerpkg.NewService(runnerpkg.NewSQLRepository(queries)), runnerBuilds, logger, ctx)
+	httpapi.RegisterRunnerRoutes(router, runnerpkg.NewService(runnerpkg.NewSQLRepository(queries)), runnerWork, logger, ctx)
 
 	return run(ctx, appConfig, logger, router, appsServer)
 }

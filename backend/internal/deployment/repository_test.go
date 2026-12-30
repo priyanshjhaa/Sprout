@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/priyanshjhaa/Sprout/backend/internal/artifact"
 	"github.com/priyanshjhaa/Sprout/backend/internal/database/dbgen"
+	"github.com/priyanshjhaa/Sprout/backend/internal/wishlist"
 )
 
 func TestSimulationRepositoryPostgreSQL(t *testing.T) {
@@ -190,8 +191,13 @@ func TestSimulationRepositoryPostgreSQL(t *testing.T) {
 	if err != nil || !recorded {
 		t.Fatalf("artifact not recorded: %v %v", recorded, err)
 	}
-	if live, err := repo.LiveDeployments(ctx); err != nil || !live[built.ID] {
-		t.Fatalf("live set: %v %v", live, err)
+	wishes, err := repo.Wishes(ctx)
+	if err != nil || len(wishes) != 1 || wishes[0] != (wishlist.App{Workspace: "simulation", Application: "app-0", ApplicationID: app.String(),
+		DeploymentID: built.ID, Runtime: "static", Lifecycle: "active", Artifact: *output}) {
+		t.Fatalf("wish list: %+v %v", wishes, err)
+	}
+	if stored, err := repo.LiveArtifact(ctx, output.ID); err != nil || stored != *output {
+		t.Fatalf("live artifact: %+v %v", stored, err)
 	}
 	// The runtime reaches routing, and a finished deployment can no longer change it.
 	if desired, err := repo.RuntimeDesired(ctx); err != nil {
@@ -223,9 +229,12 @@ func TestSimulationRepositoryPostgreSQL(t *testing.T) {
 	if old, err := repo.Get(ctx, realScope, built.ID); err != nil || old.Status != "succeeded" {
 		t.Fatalf("previous release not demoted: %+v %v", old, err)
 	}
-	if live, _ := repo.LiveDeployments(ctx); live[built.ID] || !live[next.ID] {
-		t.Fatalf("live set after promotion: %v", live)
+	if wishes, _ := repo.Wishes(ctx); len(wishes) != 1 || wishes[0].DeploymentID != next.ID {
+		t.Fatalf("wish list after promotion: %v", wishes)
 	}
+	// A release that is no longer live is no longer a runner's business.
+	_, err = repo.LiveArtifact(ctx, output.ID)
+	expect(err, ErrNotFound)
 	// A build in progress is protected from the runtime reconciler; the live one is desired.
 	pending, err := repo.Create(ctx, realScope)
 	if err != nil {

@@ -35,62 +35,113 @@ paths:
           description: runner_unauthenticated. The token is invalid or revoked; retrying cannot help.
         "503":
           description: runner_lookup_unavailable. The token could not be checked; retry later.
-  /runner/v1/builds/claim:
-    post:
+  /runner/v1/apps:
+    get:
       tags: [Runners]
-      summary: Ask for a build
+      summary: The wish list, every application that should exist on a runner
       description: |
-        Held open for up to 25 seconds and answered as soon as a build is waiting.
-        The build is then leased to this runner for 60 seconds. Every other request
-        about it renews the lease; a silent runner loses it. All of those requests
-        may be repeated safely, and answer 410 once the runner no longer holds the build.
+        The whole desired state, not a list of changes. Held open for up to 25
+        seconds while the version is still the one in `have`, and answered as soon
+        as it is not. A runner keeps its copy and serves visitors from it, so a
+        failed request must never be read as an empty list.
       security: [{ runnerToken: [] }]
+      parameters:
+        - name: have
+          in: query
+          required: false
+          description: The version this runner already has
+          schema: { type: string }
       responses:
         "200":
-          description: A build for this runner
+          description: The current list
           content:
             application/json:
               schema:
                 type: object
                 additionalProperties: false
-                required: [id]
+                required: [version, apps]
                 properties:
-                  id: { type: string, format: uuid, description: The deployment being built }
-        "204": { description: No build is waiting; ask again }
+                  version: { type: string }
+                  apps:
+                    type: array
+                    items: { $ref: "#/components/schemas/RunnerApp" }
+        "204": { description: The list has not changed; ask again }
         "401": { $ref: "#/components/responses/RunnerUnauthenticated" }
         "503":
-          description: runner_builds_off (this API builds on its own machine) or runner_lookup_unavailable. Retry later.
-  /runner/v1/builds/{buildId}/heartbeat:
-    parameters: [{ $ref: "#/components/parameters/BuildId" }]
-    post:
-      tags: [Runners]
-      summary: Keep the lease on a build
-      security: [{ runnerToken: [] }]
-      responses:
-        "204": { description: The lease was renewed }
-        "401": { $ref: "#/components/responses/RunnerUnauthenticated" }
-        "410": { $ref: "#/components/responses/BuildGone" }
-        "503": { $ref: "#/components/responses/RunnerBuildsUnavailable" }
-  /runner/v1/builds/{buildId}/source:
-    parameters: [{ $ref: "#/components/parameters/BuildId" }]
+          description: runner_jobs_off (this API runs everything on its own machine), runner_work_unavailable or runner_lookup_unavailable. Retry later.
+  /runner/v1/releases/{artifactId}:
+    parameters:
+      - name: artifactId
+        in: path
+        required: true
+        schema: { type: string }
     get:
       tags: [Runners]
-      summary: Download the source archive to build
+      summary: Download a live release named on the wish list
       security: [{ runnerToken: [] }]
       responses:
         "200":
-          description: The uploaded archive, untrusted and exactly as received
+          description: The release archive; check it against the SHA-256 on the wish list
           content:
             application/x-tar:
               schema: { type: string, format: binary }
         "401": { $ref: "#/components/responses/RunnerUnauthenticated" }
-        "410": { $ref: "#/components/responses/BuildGone" }
-        "503": { $ref: "#/components/responses/RunnerBuildsUnavailable" }
-  /runner/v1/builds/{buildId}/inspected:
-    parameters: [{ $ref: "#/components/parameters/BuildId" }]
+        "404": { description: release_not_found. No live release has that ID. }
+        "503": { $ref: "#/components/responses/RunnerWorkUnavailable" }
+  /runner/v1/jobs/claim:
     post:
       tags: [Runners]
-      summary: Report what kind of app the source is, as its build starts
+      summary: Ask for a job
+      description: |
+        Held open for up to 25 seconds and answered as soon as a job is waiting.
+        The job is then leased to this runner for 60 seconds. Every other request
+        about it renews the lease; a silent runner loses it. All of those requests
+        may be repeated safely, and answer 410 once the runner no longer holds the job.
+
+        A `build` job turns source into a release. A `launch` job starts a release
+        for the first time and reports whether it is healthy.
+      security: [{ runnerToken: [] }]
+      responses:
+        "200":
+          description: A job for this runner
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunnerJob" }
+        "204": { description: No job is waiting; ask again }
+        "401": { $ref: "#/components/responses/RunnerUnauthenticated" }
+        "503":
+          description: runner_jobs_off (this API runs everything on its own machine), runner_work_unavailable or runner_lookup_unavailable. Retry later.
+  /runner/v1/jobs/{jobId}/heartbeat:
+    parameters: [{ $ref: "#/components/parameters/JobId" }]
+    post:
+      tags: [Runners]
+      summary: Keep the lease on a job
+      security: [{ runnerToken: [] }]
+      responses:
+        "204": { description: The lease was renewed }
+        "401": { $ref: "#/components/responses/RunnerUnauthenticated" }
+        "410": { $ref: "#/components/responses/JobGone" }
+        "503": { $ref: "#/components/responses/RunnerWorkUnavailable" }
+  /runner/v1/jobs/{jobId}/input:
+    parameters: [{ $ref: "#/components/parameters/JobId" }]
+    get:
+      tags: [Runners]
+      summary: Download what the job works on
+      security: [{ runnerToken: [] }]
+      responses:
+        "200":
+          description: For a build, the uploaded source exactly as received (untrusted). For a launch, the release.
+          content:
+            application/x-tar:
+              schema: { type: string, format: binary }
+        "401": { $ref: "#/components/responses/RunnerUnauthenticated" }
+        "410": { $ref: "#/components/responses/JobGone" }
+        "503": { $ref: "#/components/responses/RunnerWorkUnavailable" }
+  /runner/v1/jobs/{jobId}/inspected:
+    parameters: [{ $ref: "#/components/parameters/JobId" }]
+    post:
+      tags: [Runners]
+      summary: Build only. Report what kind of app the source is, as its build starts
       security: [{ runnerToken: [] }]
       requestBody:
         required: true
@@ -105,14 +156,14 @@ paths:
       responses:
         "204": { description: Recorded }
         "401": { $ref: "#/components/responses/RunnerUnauthenticated" }
-        "409": { $ref: "#/components/responses/BuildReportInvalid" }
-        "410": { $ref: "#/components/responses/BuildGone" }
-        "503": { $ref: "#/components/responses/RunnerBuildsUnavailable" }
-  /runner/v1/builds/{buildId}/release:
-    parameters: [{ $ref: "#/components/parameters/BuildId" }]
+        "409": { $ref: "#/components/responses/JobReportInvalid" }
+        "410": { $ref: "#/components/responses/JobGone" }
+        "503": { $ref: "#/components/responses/RunnerWorkUnavailable" }
+  /runner/v1/jobs/{jobId}/release:
+    parameters: [{ $ref: "#/components/parameters/JobId" }]
     put:
       tags: [Runners]
-      summary: Upload the finished release, which ends the build
+      summary: Build only. Upload the finished release, which ends the job
       security: [{ runnerToken: [] }]
       requestBody:
         required: true
@@ -122,16 +173,50 @@ paths:
       responses:
         "204": { description: Accepted }
         "401": { $ref: "#/components/responses/RunnerUnauthenticated" }
-        "409": { $ref: "#/components/responses/BuildReportInvalid" }
-        "410": { $ref: "#/components/responses/BuildGone" }
+        "409": { $ref: "#/components/responses/JobReportInvalid" }
+        "410": { $ref: "#/components/responses/JobGone" }
         "413": { description: release_too_large. The release is larger than 64 MiB. }
         "503":
-          description: runner_uploads_busy or runner_builds_unavailable. Retry later.
-  /runner/v1/builds/{buildId}/failure:
-    parameters: [{ $ref: "#/components/parameters/BuildId" }]
+          description: runner_uploads_busy or runner_work_unavailable. Retry later.
+  /runner/v1/jobs/{jobId}/stage:
+    parameters: [{ $ref: "#/components/parameters/JobId" }]
     post:
       tags: [Runners]
-      summary: Report that the build failed, which ends it
+      summary: Launch only. Report entering the next stage
+      security: [{ runnerToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [stage]
+              properties:
+                stage: { type: string, enum: [release, health_check] }
+      responses:
+        "204": { description: Recorded }
+        "401": { $ref: "#/components/responses/RunnerUnauthenticated" }
+        "409": { $ref: "#/components/responses/JobReportInvalid" }
+        "410": { $ref: "#/components/responses/JobGone" }
+        "503": { $ref: "#/components/responses/RunnerWorkUnavailable" }
+  /runner/v1/jobs/{jobId}/live:
+    parameters: [{ $ref: "#/components/parameters/JobId" }]
+    post:
+      tags: [Runners]
+      summary: Launch only. Report that the release is healthy, which ends the job
+      security: [{ runnerToken: [] }]
+      responses:
+        "204": { description: Accepted }
+        "401": { $ref: "#/components/responses/RunnerUnauthenticated" }
+        "409": { $ref: "#/components/responses/JobReportInvalid" }
+        "410": { $ref: "#/components/responses/JobGone" }
+        "503": { $ref: "#/components/responses/RunnerWorkUnavailable" }
+  /runner/v1/jobs/{jobId}/failure:
+    parameters: [{ $ref: "#/components/parameters/JobId" }]
+    post:
+      tags: [Runners]
+      summary: Report that the job failed, which ends it
       security: [{ runnerToken: [] }]
       requestBody:
         required: true
@@ -142,13 +227,13 @@ paths:
               additionalProperties: false
               required: [code]
               properties:
-                code: { type: string, description: "A stable failure code, never source text or build output" }
+                code: { type: string, description: "A stable failure code, never source text or program output" }
       responses:
         "204": { description: Recorded }
         "401": { $ref: "#/components/responses/RunnerUnauthenticated" }
-        "409": { $ref: "#/components/responses/BuildReportInvalid" }
-        "410": { $ref: "#/components/responses/BuildGone" }
-        "503": { $ref: "#/components/responses/RunnerBuildsUnavailable" }
+        "409": { $ref: "#/components/responses/JobReportInvalid" }
+        "410": { $ref: "#/components/responses/JobGone" }
+        "503": { $ref: "#/components/responses/RunnerWorkUnavailable" }
   /api/v1/me:
     get:
       tags: [Identity]
@@ -743,8 +828,8 @@ paths:
     description: |
       Real builds. These paths exist only when the API runs with
       SPROUT_ENABLE_LOCAL_BUILDS=1 on a loopback address; otherwise they return 404.
-      Uploaded code runs in a sealed Docker container on the API's own machine, so
-      this is local developer tooling, not a hosted service. A deployment that
+      Uploaded code runs in sealed containers, on the API's own machine or, with
+      SPROUT_RUN_ON=runner, wherever sprout-runner works. A deployment that
       reaches live is serving at the application's url.
     parameters:
       - $ref: "#/components/parameters/WorkspaceSlug"
@@ -980,11 +1065,12 @@ components:
       bearerFormat: JWT
       description: Clerk session token verified by the Go API and mapped to a Sprout user.
   parameters:
-    BuildId:
-      name: buildId
+    JobId:
+      name: jobId
       in: path
       required: true
-      schema: { type: string, format: uuid }
+      description: The kind of job and its deployment, as given by claim
+      schema: { type: string }
     SimulationId:
       name: deploymentId
       in: path
@@ -1006,6 +1092,35 @@ components:
         type: string
         format: uuid
   schemas:
+    RunnerApp:
+      type: object
+      additionalProperties: false
+      required: [workspace, application, applicationId, deploymentId, runtime, lifecycle, artifact]
+      properties:
+        workspace: { type: string, description: Workspace slug }
+        application: { type: string, description: Application slug }
+        applicationId: { type: string, format: uuid }
+        deploymentId: { type: string, format: uuid, description: The live deployment }
+        runtime: { type: string, enum: [node, python, static] }
+        lifecycle: { type: string, enum: [active, paused, archived] }
+        artifact: { type: object, description: "The release's artifact ID, size and SHA-256" }
+    RunnerJob:
+      type: object
+      additionalProperties: false
+      required: [id, kind]
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [build, launch] }
+        launch:
+          type: object
+          description: Present on a launch only
+          additionalProperties: false
+          required: [applicationId, deploymentId, runtime, sha256]
+          properties:
+            applicationId: { type: string, format: uuid }
+            deploymentId: { type: string, format: uuid }
+            runtime: { type: string, enum: [node, python] }
+            sha256: { type: string, description: Checksum of the release }
     AccessToken:
       type: object
       additionalProperties: false
@@ -1277,12 +1392,12 @@ components:
   responses:
     RunnerUnauthenticated:
       description: runner_unauthenticated. The token is invalid or revoked; retrying cannot help.
-    BuildGone:
-      description: build_gone. This runner does not hold the build. It finished, was cancelled or its lease ran out; stop working on it.
-    BuildReportInvalid:
-      description: build_report_invalid. The report does not fit the build's current state.
-    RunnerBuildsUnavailable:
-      description: runner_builds_unavailable or runner_lookup_unavailable. Retry later.
+    JobGone:
+      description: job_gone. This runner does not hold the job. It finished, was cancelled or its lease ran out; stop working on it.
+    JobReportInvalid:
+      description: job_report_invalid. The report does not fit the job's kind or current state.
+    RunnerWorkUnavailable:
+      description: runner_jobs_off, runner_work_unavailable or runner_lookup_unavailable. Retry later.
     SimulationUnavailable:
       description: Queue full or simulation worker unavailable; no new job accepted
       headers:

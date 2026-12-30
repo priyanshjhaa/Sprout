@@ -1,15 +1,14 @@
 // Package buildjob runs real deployments (Node apps, Python apps and static
 // sites) on the deployment worker: it loads an uploaded source archive, has it
-// built (here, or by a runner on another machine), stores the output as an
-// artifact, then provisions, starts and health-checks the release through the
-// runtime driver. Only a release that answers /health is reported live.
+// built, stores the output as an artifact, then has the release provisioned,
+// started and health-checked. Building and running happen on this machine or on
+// a runner; this package does not know which. Only a release that answers /health is reported live.
 package buildjob
 
 import (
 	"context"
 	"errors"
 	"log/slog"
-	"time"
 
 	"github.com/priyanshjhaa/Sprout/backend/internal/artifact"
 	"github.com/priyanshjhaa/Sprout/backend/internal/build"
@@ -25,12 +24,15 @@ type Builder interface {
 	Build(ctx context.Context, job build.Job, inspected func(runtime string) error) (build.Output, error)
 }
 
-// HealthCheck waits until the instance at endpoint is serving, or fails.
-type HealthCheck func(ctx context.Context, endpoint string) error
-
-// DefaultHealthCheck allows an app thirty seconds to answer GET /health.
-func DefaultHealthCheck(ctx context.Context, endpoint string) error {
-	return rt.WaitHealthy(ctx, endpoint, 30*time.Second)
+// Host is where finished server apps run. LocalHost runs them on this machine;
+// *jobqueue.Queue has a runner do it. Static sites never need one.
+type Host interface {
+	// Launch starts a release and returns once it is healthy. It begins in the
+	// provision stage and calls stage on entering each later one.
+	Launch(ctx context.Context, release rt.Release, stored artifact.Descriptor, archive []byte, stage func(string) error) error
+	// Settle is called once after every Launch, when the deployment's outcome
+	// is recorded: keep reports whether the release is now the live one.
+	Settle(ctx context.Context, release rt.Release, keep bool)
 }
 
 // Runner is the deployment.Runner for this process. Simulations are delegated
@@ -38,15 +40,19 @@ func DefaultHealthCheck(ctx context.Context, endpoint string) error {
 type Runner struct {
 	sources, artifacts *artifact.Store
 	builder            Builder
-	driver             rt.Driver
-	healthy            HealthCheck
+	host               Host
 	simulation         deployment.Runner
 	logger             *slog.Logger
+	onLive             func()
 }
 
-func NewRunner(sources, artifacts *artifact.Store, builder Builder, driver rt.Driver, healthy HealthCheck, simulation deployment.Runner, logger *slog.Logger) *Runner {
-	return &Runner{sources: sources, artifacts: artifacts, builder: builder, driver: driver, healthy: healthy, simulation: simulation, logger: logger}
+func NewRunner(sources, artifacts *artifact.Store, builder Builder, host Host, simulation deployment.Runner, logger *slog.Logger) *Runner {
+	return &Runner{sources: sources, artifacts: artifacts, builder: builder, host: host, simulation: simulation, logger: logger}
 }
+
+// OnLive registers a callback for when a new release has become the live one.
+// It must not block.
+func (r *Runner) OnLive(callback func()) { r.onLive = callback }
 
 func (r *Runner) Run(ctx context.Context, work deployment.Work, steps deployment.Steps) (deployment.Outcome, error) {
 	if work.Simulated {
@@ -121,58 +127,35 @@ func goLiveStatic(archive []byte, outcome deployment.Outcome, steps deployment.S
 	return outcome, nil
 }
 
-// goLive provisions the release, starts it, and waits for it to be healthy.
-// Provisioned is set before the first driver call so Release cleans up even
-// when a call fails halfway.
+// goLive has the host start the release and records each stage as it passes.
+// Provisioned is set first so Release cleans up even when it fails halfway.
 func (r *Runner) goLive(ctx context.Context, work deployment.Work, kind string, archive []byte, outcome deployment.Outcome, steps deployment.Steps) (deployment.Outcome, error) {
 	release := rt.Release{ApplicationID: work.ApplicationID, DeploymentID: work.DeploymentID, Runtime: kind}
-	if err := steps.Begin("provision"); err != nil {
+	current := "provision"
+	if err := steps.Begin(current); err != nil {
 		return outcome, err
 	}
 	outcome.Provisioned = true
-	if err := r.driver.Prepare(ctx, release, archive); err != nil {
-		return outcome, runtimeFailure("provision_failed", err)
-	}
-	if err := steps.Complete("provision"); err != nil {
-		return outcome, err
-	}
-	if err := steps.Begin("release"); err != nil {
-		return outcome, err
-	}
-	instance, err := r.driver.Start(ctx, release)
-	if err != nil {
-		return outcome, runtimeFailure("release_failed", err)
-	}
-	if err := steps.Complete("release"); err != nil {
-		return outcome, err
-	}
-	if err := steps.Begin("health_check"); err != nil {
-		return outcome, err
-	}
-	if err := r.healthy(ctx, instance.Endpoint); err != nil {
-		if ctx.Err() != nil {
-			return outcome, ctx.Err()
+	err := r.host.Launch(ctx, release, *outcome.Artifact, archive, func(next string) error {
+		if err := steps.Complete(current); err != nil {
+			return err
 		}
-		return outcome, &deployment.Failure{Code: "health_check_failed", Err: err}
+		current = next
+		return steps.Begin(current)
+	})
+	if err != nil {
+		return outcome, classify(err)
 	}
-	if err := steps.Complete("health_check"); err != nil {
+	if err := steps.Complete(current); err != nil {
 		return outcome, err
 	}
 	outcome.Live = true
 	return outcome, nil
 }
 
-// runtimeFailure keeps "the runtime is down" distinct from "this release failed".
-func runtimeFailure(code string, err error) error {
-	if errors.Is(err, rt.ErrUnavailable) {
-		code = "runtime_unavailable"
-	}
-	return &deployment.Failure{Code: code, Err: err}
-}
-
 // Release deletes the uploaded source, which is never needed after a build.
-// Unless the deployment went live, it also removes the runtime resources and
-// the artifact; if it did, the application's earlier releases are retired.
+// Unless the deployment went live, it also removes the artifact, and the host
+// is told either way.
 func (r *Runner) Release(ctx context.Context, work deployment.Work, outcome deployment.Outcome, kept bool) {
 	if work.Simulated {
 		r.simulation.Release(ctx, work, outcome, kept)
@@ -182,36 +165,13 @@ func (r *Runner) Release(ctx context.Context, work deployment.Work, outcome depl
 		r.remove(ctx, r.sources, *work.Source, "source", work.DeploymentID)
 	}
 	if outcome.Provisioned {
-		release := rt.Release{ApplicationID: work.ApplicationID, DeploymentID: work.DeploymentID}
-		if kept {
-			r.retireSuperseded(ctx, release)
-		} else if err := r.driver.Destroy(ctx, release); err != nil {
-			// The startup cleanup reclaims anything left here.
-			r.logger.Error("release cleanup failed", "deployment_id", work.DeploymentID)
-		}
+		r.host.Settle(ctx, rt.Release{ApplicationID: work.ApplicationID, DeploymentID: work.DeploymentID}, kept)
+	}
+	if kept && r.onLive != nil {
+		r.onLive()
 	}
 	if outcome.Artifact != nil && !kept {
 		r.remove(ctx, r.artifacts, *outcome.Artifact, "artifact", work.DeploymentID)
-	}
-}
-
-// retireSuperseded stops the application's previous releases now that this one
-// is live. Their artifacts stay, so they remain candidates for rollback.
-func (r *Runner) retireSuperseded(ctx context.Context, live rt.Release) {
-	inventory, err := r.driver.List(ctx)
-	if err != nil {
-		r.logger.Error("could not list superseded releases", "deployment_id", live.DeploymentID)
-		return
-	}
-	seen := map[string]bool{live.DeploymentID: true}
-	for _, old := range append(inventory.Containers, inventory.Releases...) {
-		if old.ApplicationID != live.ApplicationID || seen[old.DeploymentID] {
-			continue
-		}
-		seen[old.DeploymentID] = true
-		if err := r.driver.Destroy(ctx, old); err != nil {
-			r.logger.Error("superseded release cleanup failed", "deployment_id", old.DeploymentID)
-		}
 	}
 }
 
@@ -222,16 +182,17 @@ func (r *Runner) remove(ctx context.Context, store *artifact.Store, blob artifac
 	}
 }
 
-// classify gives failures from loading, building and storing their code.
-// Anything else, including progress persistence errors and cancellation,
-// passes through for the manager to map. Runtime failures are classified
-// where they happen (runtimeFailure and goLive), because the same driver
-// error means different things per stage.
+// classify gives failures from loading, building, storing and launching their
+// code. Anything else, including progress persistence errors and cancellation,
+// passes through for the manager to map.
 func classify(err error) error {
 	var failure *build.Failure
+	var launch *rt.LaunchError
 	switch {
 	case errors.As(err, &failure):
 		return &deployment.Failure{Code: failure.Code, Err: err}
+	case errors.As(err, &launch):
+		return &deployment.Failure{Code: launch.Code, Err: err}
 	case errors.Is(err, artifact.ErrMissing), errors.Is(err, artifact.ErrCorrupt):
 		return &deployment.Failure{Code: "source_unavailable", Err: err}
 	case errors.Is(err, artifact.ErrStorage):

@@ -150,11 +150,11 @@ func newRunner(t *testing.T, builder build.NodeBuilder) (*Runner, *artifact.Stor
 	return runner, sources, artifacts
 }
 
-func newRuntimeRunner(t *testing.T, builder build.NodeBuilder, driver *fakeDriver, check HealthCheck) (*Runner, *artifact.Store, *artifact.Store, *fakeDriver) {
+func newRuntimeRunner(t *testing.T, builder build.NodeBuilder, driver *fakeDriver, check rt.HealthCheck) (*Runner, *artifact.Store, *artifact.Store, *fakeDriver) {
 	t.Helper()
 	sources, artifacts := openStore(t), openStore(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return NewRunner(sources, artifacts, build.New(builder, nil), driver, check, deployment.Staged(deployment.Simulate), logger), sources, artifacts, driver
+	return NewRunner(sources, artifacts, build.New(builder, nil), NewLocalHost(driver, check, logger), deployment.Staged(deployment.Simulate), logger), sources, artifacts, driver
 }
 
 func TestBuildSuccessAndRelease(t *testing.T) {
@@ -198,7 +198,7 @@ func TestRuntimeFailuresAreClassifiedAndCleanedUp(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		driver *fakeDriver
-		check  HealthCheck
+		check  rt.HealthCheck
 		code   string
 		calls  []string
 	}{
@@ -393,7 +393,7 @@ func TestDockerBuildJob(t *testing.T) {
 	}
 	docker.WithSandbox(os.Getenv("SPROUT_CONTAINER_RUNTIME"))
 	sources, artifacts := openStore(t), openStore(t)
-	runner := NewRunner(sources, artifacts, build.New(builder, nil), docker, DefaultHealthCheck, deployment.Staged(deployment.Simulate), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	runner := NewRunner(sources, artifacts, build.New(builder, nil), NewLocalHost(docker, rt.DefaultHealthCheck, slog.New(slog.NewTextHandler(io.Discard, nil))), deployment.Staged(deployment.Simulate), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	ctx := context.Background()
 	stored, err := sources.Save(ctx, archive(t, nil))
 	if err != nil {
@@ -585,7 +585,7 @@ func TestDockerBuildJobWithPackages(t *testing.T) {
 		files[name] = string(data)
 	}
 	sources, artifacts := openStore(t), openStore(t)
-	runner := NewRunner(sources, artifacts, build.New(builder, nil), docker, DefaultHealthCheck, deployment.Staged(deployment.Simulate), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	runner := NewRunner(sources, artifacts, build.New(builder, nil), NewLocalHost(docker, rt.DefaultHealthCheck, slog.New(slog.NewTextHandler(io.Discard, nil))), deployment.Staged(deployment.Simulate), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	ctx := context.Background()
 	stored, err := sources.Save(ctx, plainArchive(t, files))
 	if err != nil {
@@ -657,7 +657,7 @@ func TestPythonProjectGoesLiveWithThePythonRuntime(t *testing.T) {
 	driver := &fakeDriver{}
 	sources, artifacts := openStore(t), openStore(t)
 	runner := NewRunner(sources, artifacts, build.New(fakeBuilder{err: errors.New("not a Node app")}, fakePython{output: []byte("python release"), calls: &calls}),
-		driver, healthy, deployment.Staged(deployment.Simulate), slog.New(slog.NewTextHandler(io.Discard, nil)))
+		NewLocalHost(driver, healthy, slog.New(slog.NewTextHandler(io.Discard, nil))), deployment.Staged(deployment.Simulate), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	stored, _ := sources.Save(ctx, plainArchive(t, pythonProject(nil)))
 	steps := &recordedSteps{}
 	outcome, err := runner.Run(ctx, deployment.Work{DeploymentID: testDep, ApplicationID: testApp, Source: &stored}, steps)
@@ -682,7 +682,7 @@ func TestPythonProjectIsToldWhichRuleItBreaks(t *testing.T) {
 			ctx := context.Background()
 			calls := 0
 			sources, artifacts := openStore(t), openStore(t)
-			runner := NewRunner(sources, artifacts, build.New(fakeBuilder{}, fakePython{calls: &calls}), &fakeDriver{}, healthy,
+			runner := NewRunner(sources, artifacts, build.New(fakeBuilder{}, fakePython{calls: &calls}), NewLocalHost(&fakeDriver{}, healthy, slog.New(slog.NewTextHandler(io.Discard, nil))),
 				deployment.Staged(deployment.Simulate), slog.New(slog.NewTextHandler(io.Discard, nil)))
 			stored, _ := sources.Save(ctx, plainArchive(t, pythonProject(extra)))
 			_, err := runner.Run(ctx, deployment.Work{DeploymentID: testDep, ApplicationID: testApp, Source: &stored}, &recordedSteps{})
@@ -723,7 +723,7 @@ func TestDockerBuildJobForPython(t *testing.T) {
 		files[name] = string(data)
 	}
 	sources, artifacts := openStore(t), openStore(t)
-	runner := NewRunner(sources, artifacts, build.New(fakeBuilder{}, builder), docker, DefaultHealthCheck, deployment.Staged(deployment.Simulate), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	runner := NewRunner(sources, artifacts, build.New(fakeBuilder{}, builder), NewLocalHost(docker, rt.DefaultHealthCheck, slog.New(slog.NewTextHandler(io.Discard, nil))), deployment.Staged(deployment.Simulate), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	ctx := context.Background()
 	stored, err := sources.Save(ctx, plainArchive(t, files))
 	if err != nil {

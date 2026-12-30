@@ -1,4 +1,4 @@
-package buildqueue
+package jobqueue
 
 import (
 	"context"
@@ -7,7 +7,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/priyanshjhaa/Sprout/backend/internal/artifact"
 	"github.com/priyanshjhaa/Sprout/backend/internal/build"
+	rt "github.com/priyanshjhaa/Sprout/backend/internal/runtime"
 )
 
 type assignments struct {
@@ -25,7 +27,7 @@ type result struct {
 	err    error
 }
 
-// start queues build "b1" and returns its eventual result and the kinds
+// start queues the build of deployment "b1" and returns its eventual result and the kinds
 // reported through inspected.
 func start(ctx context.Context, q *Queue) (<-chan result, *[]string) {
 	results, kinds := make(chan result, 1), &[]string{}
@@ -43,7 +45,7 @@ func claim(t *testing.T, q *Queue, runner string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if job, err := q.Claim(ctx, runner); err != nil || job.ID != "b1" {
+	if job, err := q.Claim(ctx, runner); err != nil || job.ID != "build-b1" {
 		t.Fatalf("%s claimed %q, %v", runner, job.ID, err)
 	}
 }
@@ -70,18 +72,18 @@ func TestARunnerDoesABuild(t *testing.T) {
 		q := New(recorder)
 		results, kinds := start(ctx, q)
 		claim(t, q, "r1")
-		if source, err := q.Source(ctx, "r1", "b1"); err != nil || string(source) != "source" {
+		if source, err := q.Input(ctx, "r1", "build-b1"); err != nil || string(source) != "source" {
 			t.Fatalf("source %q, %v", source, err)
 		}
 		// A release before the source was inspected would skip a stage.
-		want(t, q.Release(ctx, "r1", "b1", []byte("early")), ErrInvalid)
-		want(t, q.Inspected(ctx, "r1", "b1", "php"), ErrInvalid)
-		want(t, q.Inspected(ctx, "r1", "b1", ""), ErrInvalid)
-		want(t, q.Inspected(ctx, "r1", "b1", "node"), nil)
-		want(t, q.Inspected(ctx, "r1", "b1", "node"), nil) // a retry
-		want(t, q.Inspected(ctx, "r1", "b1", "static"), ErrInvalid)
-		want(t, q.Release(ctx, "r1", "b1", nil), ErrInvalid)
-		want(t, q.Release(ctx, "r1", "b1", []byte("release")), nil)
+		want(t, q.Release(ctx, "r1", "build-b1", []byte("early")), ErrInvalid)
+		want(t, q.Inspected(ctx, "r1", "build-b1", "php"), ErrInvalid)
+		want(t, q.Inspected(ctx, "r1", "build-b1", ""), ErrInvalid)
+		want(t, q.Inspected(ctx, "r1", "build-b1", "node"), nil)
+		want(t, q.Inspected(ctx, "r1", "build-b1", "node"), nil) // a retry
+		want(t, q.Inspected(ctx, "r1", "build-b1", "static"), ErrInvalid)
+		want(t, q.Release(ctx, "r1", "build-b1", nil), ErrInvalid)
+		want(t, q.Release(ctx, "r1", "build-b1", []byte("release")), nil)
 		got := <-results
 		if got.err != nil || got.output.Runtime != "node" || string(got.output.Archive) != "release" {
 			t.Fatalf("%+v", got)
@@ -90,7 +92,7 @@ func TestARunnerDoesABuild(t *testing.T) {
 			t.Fatalf("inspected %v, assigned %v", *kinds, recorder.made)
 		}
 		// The runner missed the answer and sends its release again.
-		want(t, q.Release(ctx, "r1", "b1", []byte("release")), ErrGone)
+		want(t, q.Release(ctx, "r1", "build-b1", []byte("release")), ErrGone)
 	})
 }
 
@@ -100,13 +102,13 @@ func TestABuildIsInvisibleToOtherRunners(t *testing.T) {
 		q := New(&assignments{})
 		results, _ := start(ctx, q)
 		claim(t, q, "r1")
-		if source, err := q.Source(ctx, "r2", "b1"); source != nil || !errors.Is(err, ErrGone) {
+		if source, err := q.Input(ctx, "r2", "build-b1"); source != nil || !errors.Is(err, ErrGone) {
 			t.Fatalf("another runner read the source: %q, %v", source, err)
 		}
-		want(t, q.Heartbeat(ctx, "r2", "b1"), ErrGone)
-		want(t, q.Inspected(ctx, "r2", "b1", "node"), ErrGone)
-		want(t, q.Release(ctx, "r2", "b1", []byte("evil")), ErrGone)
-		want(t, q.Fail(ctx, "r2", "b1", "x"), ErrGone)
+		want(t, q.Heartbeat(ctx, "r2", "build-b1"), ErrGone)
+		want(t, q.Inspected(ctx, "r2", "build-b1", "node"), ErrGone)
+		want(t, q.Release(ctx, "r2", "build-b1", []byte("evil")), ErrGone)
+		want(t, q.Fail(ctx, "r2", "build-b1", "x"), ErrGone)
 		want(t, q.Heartbeat(ctx, "r1", "unknown"), ErrGone)
 		cancel()
 		want(t, (<-results).err, context.Canceled)
@@ -121,13 +123,13 @@ func TestHeartbeatsKeepALeaseAndSilenceEndsIt(t *testing.T) {
 		claim(t, q, "r1")
 		for range 10 {
 			time.Sleep(Lease - time.Second)
-			want(t, q.Heartbeat(ctx, "r1", "b1"), nil)
+			want(t, q.Heartbeat(ctx, "r1", "build-b1"), nil)
 		}
 		silent := time.Now()
 		if got := <-results; code(got.err) != "runner_lost" || time.Since(silent) != Lease {
 			t.Fatalf("%v after %s", got.err, time.Since(silent))
 		}
-		want(t, q.Heartbeat(ctx, "r1", "b1"), ErrGone)
+		want(t, q.Heartbeat(ctx, "r1", "build-b1"), ErrGone)
 	})
 }
 
@@ -141,8 +143,8 @@ func TestABuildNobodyStartedIsOfferedAgain(t *testing.T) {
 		claim(t, q, "r1")
 		time.Sleep(Lease + time.Second)
 		claim(t, q, "r2")
-		want(t, q.Heartbeat(ctx, "r1", "b1"), ErrGone)
-		want(t, q.Fail(ctx, "r2", "b1", "node_build_failed"), nil)
+		want(t, q.Heartbeat(ctx, "r1", "build-b1"), ErrGone)
+		want(t, q.Fail(ctx, "r2", "build-b1", "node_build_failed"), nil)
 		if got := <-results; code(got.err) != "node_build_failed" || len(recorder.made) != 2 {
 			t.Fatalf("%v, assigned %v", got.err, recorder.made)
 		}
@@ -157,7 +159,7 @@ func TestCancellingEndsTheLease(t *testing.T) {
 		claim(t, q, "r1")
 		cancel()
 		want(t, (<-results).err, context.Canceled)
-		want(t, q.Heartbeat(t.Context(), "r1", "b1"), ErrGone)
+		want(t, q.Heartbeat(t.Context(), "r1", "build-b1"), ErrGone)
 	})
 }
 
@@ -187,7 +189,7 @@ func TestABusyRunnerKeepsWaitingBuildsAlive(t *testing.T) {
 		default:
 		}
 		claim(t, q, "r1")
-		want(t, q.Fail(ctx, "r1", "b1", "x_y"), nil)
+		want(t, q.Fail(ctx, "r1", "build-b1", "x_y"), nil)
 		<-results
 	})
 }
@@ -208,7 +210,7 @@ func TestClaimSaysNoneAndNeverStrandsABuild(t *testing.T) {
 			want(t, err, ErrNone)
 		}
 		claim(t, q, "r2")
-		want(t, q.Fail(t.Context(), "r2", "b1", "x_y"), nil)
+		want(t, q.Fail(t.Context(), "r2", "build-b1", "x_y"), nil)
 		<-results
 	})
 }
@@ -229,7 +231,50 @@ func TestProgressThatCannotBeSavedEndsTheBuild(t *testing.T) {
 			failed <- err
 		}()
 		claim(t, q, "r1")
-		want(t, q.Inspected(t.Context(), "r1", "b1", "node"), ErrGone)
+		want(t, q.Inspected(t.Context(), "r1", "build-b1", "node"), ErrGone)
 		want(t, <-failed, broken)
+	})
+}
+
+func TestARunnerLaunchesARelease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		q := New(&assignments{err: errors.New("a launch must not change who built it")})
+		var stages []string
+		result := make(chan error, 1)
+		launch := func() {
+			result <- q.Launch(ctx, rt.Release{ApplicationID: "a1", DeploymentID: "d1", Runtime: "node"}, artifact.Descriptor{SHA256: "abc"}, []byte("release"), func(stage string) error {
+				stages = append(stages, stage)
+				return nil
+			})
+		}
+		go launch()
+		job, err := q.Claim(ctx, "r1")
+		if err != nil || job.Kind != KindLaunch || *job.Launch != (Launch{ApplicationID: "a1", DeploymentID: "d1", Runtime: "node", SHA256: "abc"}) {
+			t.Fatalf("%+v, %v", job, err)
+		}
+		if input, err := q.Input(ctx, "r1", job.ID); err != nil || string(input) != "release" {
+			t.Fatalf("%q, %v", input, err)
+		}
+		// Nothing may be called live without having passed every stage.
+		want(t, q.Live(ctx, "r1", job.ID), ErrInvalid)
+		want(t, q.Stage(ctx, "r1", job.ID, "health_check"), ErrInvalid)
+		want(t, q.Release(ctx, "r1", job.ID, []byte("x")), ErrInvalid) // not a build
+		want(t, q.Stage(ctx, "r1", job.ID, "release"), nil)
+		want(t, q.Stage(ctx, "r1", job.ID, "release"), nil) // a retry
+		want(t, q.Stage(ctx, "r1", job.ID, "health_check"), nil)
+		want(t, q.Stage(ctx, "r1", job.ID, "release"), ErrInvalid)
+		want(t, q.Live(ctx, "r2", job.ID), ErrGone)
+		want(t, q.Live(ctx, "r1", job.ID), nil)
+		want(t, <-result, nil)
+		if len(stages) != 2 || stages[0] != "release" || stages[1] != "health_check" {
+			t.Fatalf("stages %v", stages)
+		}
+		go launch()
+		job, _ = q.Claim(ctx, "r1")
+		want(t, q.Fail(ctx, "r1", job.ID, "health_check_failed"), nil)
+		if err := <-result; code(err) != "health_check_failed" {
+			t.Fatal(err)
+		}
 	})
 }
