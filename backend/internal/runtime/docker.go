@@ -65,6 +65,7 @@ func valid(r Release) bool {
 
 func volumeName(r Release) string    { return "sprout-release-" + r.DeploymentID }
 func containerName(r Release) string { return "sprout-app-" + r.DeploymentID }
+func prepareName(r Release) string   { return "sprout-prepare-" + r.DeploymentID }
 
 func (d *Docker) Prepare(ctx context.Context, release Release, archive []byte) error {
 	if _, known := d.image(release); !valid(release) || !known || len(archive) == 0 {
@@ -124,7 +125,9 @@ func (d *Docker) Destroy(ctx context.Context, release Release) error {
 	if !valid(release) {
 		return ErrInvalid
 	}
-	return errors.Join(removeIfPresent(ctx, "container", containerName(release)), removeIfPresent(ctx, "volume", volumeName(release)))
+	// An interrupted Prepare can leave its helper holding the volume.
+	return errors.Join(removeIfPresent(ctx, "container", prepareName(release)),
+		removeIfPresent(ctx, "container", containerName(release)), removeIfPresent(ctx, "volume", volumeName(release)))
 }
 
 func (d *Docker) List(ctx context.Context) (Inventory, error) {
@@ -163,7 +166,7 @@ func (d *Docker) prepareArgs(r Release) []string {
 	}
 	args := append([]string{"run"}, sandbox.Args(d.sandbox)...)
 	return append(args, "--rm", "--interactive", "--pull=never", "--log-driver=none",
-		"--name", "sprout-prepare-"+r.DeploymentID, "--label", labelPurpose+"=release-prepare",
+		"--name", prepareName(r), "--label", labelPurpose+"=release-prepare",
 		"--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
 		"--cpus", "1", "--memory", "256m", "--memory-swap", "256m", "--pids-limit", sandbox.Pids(d.sandbox, 32),
 		"--tmpfs", "/tmp:rw,nosuid,nodev,size=67108864,mode=0700",
@@ -249,21 +252,40 @@ func ensureNetwork(ctx context.Context) error {
 	return err
 }
 
+// removeIfPresent returns once the resource is gone, whoever removed it.
+// Docker refuses a second removal while one is under way, for instance one
+// asked for by a runner that was killed a moment ago, so that is waited out.
 func removeIfPresent(ctx context.Context, kind, name string) error {
 	args := []string{kind, "rm"}
 	if kind == "container" {
 		args = append(args, "--force")
 	}
 	args = append(args, "--", name)
-	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, "docker", args...)
-	cmd.Stderr = &stderr
-	cmd.WaitDelay = 5 * time.Second
-	if err := cmd.Run(); err != nil && !strings.Contains(strings.ToLower(stderr.String()), "no such") {
-		return ErrUnavailable
+	for deadline := time.Now().Add(removalWait); ; {
+		var stderr bytes.Buffer
+		cmd := exec.CommandContext(ctx, "docker", args...)
+		cmd.Stderr = &stderr
+		cmd.WaitDelay = 5 * time.Second
+		if cmd.Run() == nil {
+			return nil
+		}
+		reason := strings.ToLower(stderr.String())
+		if strings.Contains(reason, "no such") {
+			return nil
+		}
+		if !strings.Contains(reason, "already in progress") || time.Now().After(deadline) {
+			return ErrUnavailable
+		}
+		select {
+		case <-ctx.Done():
+			return ErrUnavailable
+		case <-time.After(200 * time.Millisecond):
+		}
 	}
-	return nil
 }
+
+// removalWait bounds waiting for a removal somebody else started.
+const removalWait = 10 * time.Second
 
 func docker(ctx context.Context, stdin io.Reader, stdout io.Writer, args ...string) error {
 	cmd := exec.CommandContext(ctx, "docker", args...)

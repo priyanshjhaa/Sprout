@@ -118,3 +118,19 @@ UPDATE deployments SET runtime = $2 WHERE id = $1 AND status = 'building';
 -- Which runner was given the build, kept so a bad runner's work can be traced.
 -- name: AssignDeploymentRunner :execrows
 UPDATE deployments SET runner_id = $2 WHERE id = $1 AND status = 'building' AND NOT simulated;
+
+-- The runners' wish list: every live release, the address it answers on, and
+-- where its files are. Nothing about owners or members.
+-- name: ListWishes :many
+SELECT w.slug AS workspace_slug, a.slug AS application_slug, a.id AS application_id, a.lifecycle,
+ d.id AS deployment_id, d.runtime, d.artifact_id, d.artifact_sha256, d.artifact_bytes
+FROM deployments d
+JOIN applications a ON a.id = d.application_id
+JOIN workspaces w ON w.id = a.workspace_id
+WHERE d.status = 'live' AND d.artifact_id IS NOT NULL
+ORDER BY d.id;
+
+-- A runner may download a release only while it is live.
+-- name: GetLiveArtifact :one
+SELECT artifact_id, artifact_sha256, artifact_bytes FROM deployments
+WHERE artifact_id = $1 AND status = 'live';

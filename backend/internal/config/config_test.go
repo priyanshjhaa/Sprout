@@ -225,10 +225,10 @@ func TestLocalBuilds(t *testing.T) {
 		t.Fatalf("gVisor: %+v %v", sandboxed.LocalBuilds, err)
 	}
 	if on.LocalBuilds.UseRunner {
-		t.Fatal("builds go to a runner without being asked to")
+		t.Fatal("work goes to a runner without being asked to")
 	}
 	remote := with(enabled)
-	remote["SPROUT_BUILDER"] = "runner"
+	remote["SPROUT_RUN_ON"] = "runner"
 	if handed, err := Load(lookup(remote)); err != nil || !handed.LocalBuilds.UseRunner {
 		t.Fatalf("runner builds: %+v %v", handed.LocalBuilds, err)
 	}
@@ -246,7 +246,8 @@ func TestLocalBuilds(t *testing.T) {
 		"package cache shared":   {"SPROUT_PACKAGE_CACHE_DIR": "/private/tmp/sprout-artifacts"},
 		"unknown runtime":        {"SPROUT_CONTAINER_RUNTIME": "kata"},
 		"unknown network":        {"SPROUT_APP_NETWORK": "closed"},
-		"unknown builder":        {"SPROUT_BUILDER": "elsewhere"},
+		"unknown place":          {"SPROUT_RUN_ON": "elsewhere"},
+		"old builder setting":    {"SPROUT_BUILDER": "runner"},
 	} {
 		values := with(enabled)
 		for key, value := range extra {
@@ -261,7 +262,7 @@ func TestLocalBuilds(t *testing.T) {
 func TestAppsConfiguration(t *testing.T) {
 	t.Parallel()
 
-	apps, err := loadApps(func(string) (string, bool) { return "", false })
+	apps, err := LoadApps(func(string) (string, bool) { return "", false })
 	if err != nil || apps.Address != "127.0.0.1:8081" || apps.Domain != "localhost" {
 		t.Fatalf("defaults = %+v (%v)", apps, err)
 	}
@@ -275,11 +276,11 @@ func TestAppsConfiguration(t *testing.T) {
 		"path in domain": {"SPROUT_APPS_DOMAIN": "a/b"},
 	} {
 		lookup := func(key string) (string, bool) { value, ok := env[key]; return value, ok }
-		if _, err := loadApps(lookup); err == nil {
+		if _, err := LoadApps(lookup); err == nil {
 			t.Errorf("%s accepted", name)
 		}
 	}
-	custom, err := loadApps(func(key string) (string, bool) {
+	custom, err := LoadApps(func(key string) (string, bool) {
 		return map[string]string{"SPROUT_APPS_ADDRESS": "localhost:80", "SPROUT_APPS_DOMAIN": "Apps.Test."}[key], true
 	})
 	if err != nil || custom.URL("w", "a") != "http://a.w.apps.test" {

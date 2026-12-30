@@ -14,6 +14,7 @@ import (
 	"github.com/priyanshjhaa/Sprout/backend/internal/authorization"
 	"github.com/priyanshjhaa/Sprout/backend/internal/database/dbgen"
 	"github.com/priyanshjhaa/Sprout/backend/internal/runtime"
+	"github.com/priyanshjhaa/Sprout/backend/internal/wishlist"
 )
 
 type SQLRepository struct {
@@ -493,20 +494,6 @@ func (r *SQLRepository) CheckOwnership(ctx context.Context) error {
 	return nil
 }
 
-// LiveDeployments lists the IDs of deployments currently marked live, so
-// startup can keep their release files and discard everything else.
-func (r *SQLRepository) LiveDeployments(ctx context.Context) (map[string]bool, error) {
-	rows, err := dbgen.New(r.pool).ListLiveReleases(ctx)
-	if err != nil {
-		return nil, err
-	}
-	live := make(map[string]bool, len(rows))
-	for _, row := range rows {
-		live[row.DeploymentID.String()] = true
-	}
-	return live, nil
-}
-
 // LiveRoute finds an application by its public slugs for the routing proxy.
 // Live applications are public, so there is deliberately no user or permission
 // here; only what a visitor to the URL may learn is returned.
@@ -602,4 +589,35 @@ func (r *SQLRepository) AssignRunner(ctx context.Context, id, runnerID string) e
 		return ErrConflict
 	}
 	return nil
+}
+
+// Wishes lists every application runners should be serving.
+func (r *SQLRepository) Wishes(ctx context.Context) ([]wishlist.App, error) {
+	rows, err := dbgen.New(r.pool).ListWishes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	apps := make([]wishlist.App, 0, len(rows))
+	for _, row := range rows {
+		apps = append(apps, wishlist.App{
+			Workspace: row.WorkspaceSlug, Application: row.ApplicationSlug,
+			ApplicationID: row.ApplicationID.String(), DeploymentID: row.DeploymentID.String(),
+			Runtime: row.Runtime, Lifecycle: string(row.Lifecycle),
+			Artifact: artifact.Descriptor{ID: row.ArtifactID.String, SHA256: row.ArtifactSha256.String, Size: int64(row.ArtifactBytes.Int32)},
+		})
+	}
+	return apps, nil
+}
+
+// LiveArtifact finds a stored release by its artifact ID, but only while that
+// release is live; anything else is ErrNotFound.
+func (r *SQLRepository) LiveArtifact(ctx context.Context, id string) (artifact.Descriptor, error) {
+	row, err := dbgen.New(r.pool).GetLiveArtifact(ctx, pgtype.Text{String: id, Valid: true})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return artifact.Descriptor{}, ErrNotFound
+	}
+	if err != nil {
+		return artifact.Descriptor{}, err
+	}
+	return artifact.Descriptor{ID: row.ArtifactID.String, SHA256: row.ArtifactSha256.String, Size: int64(row.ArtifactBytes.Int32)}, nil
 }

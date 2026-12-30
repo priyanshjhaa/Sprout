@@ -213,7 +213,7 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader, co
 		return err
 	}
 	defer response.Body.Close()
-	return decode(response, want, into)
+	return decode(response, want, maxJSONBytes, into)
 }
 
 // send makes one authenticated request. The caller closes the body.
@@ -231,8 +231,8 @@ func (c *Client) send(ctx context.Context, method, path string, body io.Reader, 
 	return c.http.Do(request)
 }
 
-func decode(response *http.Response, want int, into any) error {
-	limited := io.LimitReader(response.Body, maxJSONBytes)
+func decode(response *http.Response, want int, limit int64, into any) error {
+	limited := io.LimitReader(response.Body, limit)
 	if response.StatusCode != want {
 		return decodeError(response.StatusCode, limited)
 	}

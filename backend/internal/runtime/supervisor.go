@@ -135,7 +135,8 @@ func (s *Supervisor) bringUp(ctx context.Context, route Route) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !contains(inventory.Releases, release) {
+	reused := contains(inventory.Releases, release)
+	if !reused {
 		archive, err := s.artifacts.Load(ctx, route.Artifact)
 		if err != nil {
 			return "", ErrStart
@@ -149,11 +150,17 @@ func (s *Supervisor) bringUp(ctx context.Context, route Route) (string, error) {
 		return "", err
 	}
 	instance, err := s.driver.Start(ctx, release)
-	if err != nil {
-		return "", err
+	if err == nil {
+		err = WaitHealthy(ctx, instance.Endpoint, healthBudget)
 	}
-	if err := WaitHealthy(ctx, instance.Endpoint, healthBudget); err != nil {
-		_ = s.driver.Stop(context.WithoutCancel(ctx), release)
+	if err != nil {
+		remove := s.driver.Stop
+		if reused && s.ctx.Err() == nil {
+			// The files may be a half-finished copy from a crash. This release
+			// was healthy once, so the next request unpacks it afresh.
+			remove = s.driver.Destroy
+		}
+		_ = remove(context.WithoutCancel(ctx), release)
 		return "", err
 	}
 	return instance.Endpoint, nil
